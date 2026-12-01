@@ -248,7 +248,7 @@ pub struct DnsSettings {
 }
 
 impl DnsSettings {
-    /// What `qnet dns pihole` writes.
+    /// What `squelch dns pihole` writes.
     pub fn pinned_to(&self, pihole: IpAddr) -> DnsSettings {
         let mut s = self.clone();
         s.v4_dns = match pihole {
@@ -264,7 +264,7 @@ impl DnsSettings {
         s
     }
 
-    /// What `qnet dns auto` writes: no manual servers, DHCP/RA DNS accepted.
+    /// What `squelch dns auto` writes: no manual servers, DHCP/RA DNS accepted.
     pub fn automatic(&self) -> DnsSettings {
         let mut s = self.clone();
         s.v4_dns.clear();
@@ -387,7 +387,7 @@ impl std::error::Error for NetError {}
 
 pub type NetResult<T> = Result<T, NetError>;
 
-/// Everything qnet needs from NetworkManager and systemd-resolved.
+/// Everything squelch needs from NetworkManager and systemd-resolved.
 pub trait NetBackend: Send {
     /// Read devices, active connections, IP config and (optionally) the
     /// access-point lists. `with_aps = false` skips the per-AP reads.
@@ -743,7 +743,7 @@ pub mod fake {
             self.inner.lock().unwrap().eth_servers =
                 Some(servers.iter().map(|s| s.parse().unwrap()).collect());
         }
-        /// Pin a saved profile to the Pi-hole without going through qnet.
+        /// Pin a saved profile to the Pi-hole without going through squelch.
         pub fn pin_profile_dns(&self, uuid: &str) {
             let mut g = self.inner.lock().unwrap();
             let p = g.profiles.iter_mut().find(|p| p.uuid == uuid).unwrap();

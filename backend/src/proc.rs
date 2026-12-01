@@ -237,7 +237,7 @@ mod tests {
     #[test]
     fn missing_program_is_an_error() {
         assert!(run(
-            "/nonexistent/qnet-test",
+            "/nonexistent/squelch-test",
             &[],
             None,
             Duration::from_secs(1),

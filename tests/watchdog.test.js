@@ -2,7 +2,7 @@
 // The watchdog tab's data and navigation (Model.normalizeWatchdog, the route's
 // doors, holdOrder, bayLayout, the gate clock, argvWatchdog, focusRows, Esc),
 // over the golden fixtures tests/fixtures/watchdog-{rest,n30,arp,calm,mode}.json
-// that `qnet watch` would stream (backend/src/bayfix.rs writes them).
+// that `squelch watch` would stream (backend/src/bayfix.rs writes them).
 const test = require("node:test")
 const assert = require("node:assert/strict")
 const fs = require("fs")
@@ -625,7 +625,7 @@ test("argvWatchdog: a label is cleaned of control characters, trimmed and cut at
 
 test("argvWatchdog rejects a bad binary, verb, MAC, number or extra argument", () => {
   const a = (verb, args, bin) => Model.argvWatchdog(bin === undefined ? BIN : bin, verb, args)
-  for (const bin of ["", "qnet", "./qnet", null, undefined, 5]) assert.equal(Model.argvWatchdog(bin, "ack-all", []), null, String(bin))
+  for (const bin of ["", "squelch", "./squelch", null, undefined, 5]) assert.equal(Model.argvWatchdog(bin, "ack-all", []), null, String(bin))
   for (const verb of ["", "rm", "alerts", "devices", "exempt", "unexempt", "block", "unblock", "block-this", "know-all", "ack ", "PATCH", "constructor", "__proto__", "pin set", "pin-set", null, undefined, 7]) {
     assert.equal(a(verb, [M1]), null, String(verb))
   }

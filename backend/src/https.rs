@@ -508,7 +508,7 @@ impl HttpsClient {
             IpAddr::V6(a) => format!("[{a}]"),
         };
         let mut req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: qnet\r\nAccept: application/json\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: squelch\r\nAccept: application/json\r\n"
         );
         for (k, v) in headers {
             req.push_str(&format!("{k}: {v}\r\n"));

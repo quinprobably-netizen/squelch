@@ -206,12 +206,12 @@ test("opening a drill-down remembers where the cursor was on the main view; back
   assert.equal(b.left, true)
 })
 
-test("entering the Wi-Fi view scans if stale: qnet wifi scan --if-stale 60", () => {
+test("entering the Wi-Fi view scans if stale: squelch wifi scan --if-stale 60", () => {
   const o = Model.navOpen(Model.navInit(), "wifi", { row: "route", item: 0 })
   assert.equal(o.nav.view, "wifi")
   assert.deepEqual(o.effects, [{ run: "scan", ifStaleS: 60 }])
-  const argv = Model.argvScan("/home/user/.local/bin/qnet", o.effects[0].ifStaleS)
-  assert.deepEqual(argv, ["/home/user/.local/bin/qnet", "wifi", "scan", "--if-stale", "60"])
+  const argv = Model.argvScan("/home/user/.local/bin/squelch", o.effects[0].ifStaleS)
+  assert.deepEqual(argv, ["/home/user/.local/bin/squelch", "wifi", "scan", "--if-stale", "60"])
 })
 
 test("opening the panel, or the main or DNS view, never scans", () => {

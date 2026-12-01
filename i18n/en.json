@@ -16,7 +16,7 @@
   "header.state.nointernet": "No internet",
   "header.state.offline": "Not connected",
   "header.state.off": "Off",
-  "header.state.nobackend": "qnet is not running",
+  "header.state.nobackend": "squelch is not running",
   "header.qr": "Share this network as a QR code",
   "header.speed": "Run a speed test",
   "header.wifiOffTip": "Turn Wi-Fi off",
@@ -31,7 +31,7 @@
   "hero.router": "Router DNS",
   "hero.custom": "Custom DNS",
   "hero.offline": "Offline",
-  "hero.nobackend": "qnet stopped",
+  "hero.nobackend": "squelch stopped",
   "hero.nobackendHint": "Restarting",
   "hero.noAnswer": "no answer",
   "hero.api.auth": "sign-in failed",
@@ -46,7 +46,7 @@
   "hero.none": "No DNS",
   "hero.checking": "Checking…",
   "hero.detected": "Detected Pi-hole at %1",
-  "hero.tipSelf": "Excludes %1 checks by qnet",
+  "hero.tipSelf": "Excludes %1 checks by squelch",
   "hero.queryWord": {"one": "query", "other": "queries"},
   "hero.signIn": "Sign in again",
   "hero.usePihole": "Use Pi-hole",
@@ -296,11 +296,11 @@
   "footer.copyTip": "Copy the IP address",
 
   "err.wrongPassword": "Wrong password",
-  "err.noAnswer": "qnet did not answer",
+  "err.noAnswer": "squelch did not answer",
   "err.timeout": "Timed out",
   "err.tooSoon": "Try again in a moment",
   "err.failed": "Failed: %1",
   "err.generic": "Something went wrong",
   "err.tooSoonIn": "Try again in %1 s",
-  "err.busy": "qnet is busy, try again"
+  "err.busy": "squelch is busy, try again"
 }

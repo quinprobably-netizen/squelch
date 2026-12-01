@@ -7,7 +7,7 @@
 //! each of the five screens the panel's tests need, as the poller would build
 //! it (`annotate`, `unreported`); `state.rs` turns them into full state lines
 //! and compares them with `tests/fixtures/watchdog-*.json` (the contract the
-//! panel's JS is tested against; `QNET_UPDATE_FIXTURES=1 cargo test` rewrites
+//! panel's JS is tested against; `SQUELCH_UPDATE_FIXTURES=1 cargo test` rewrites
 //! them).
 
 use std::collections::HashSet;

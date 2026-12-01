@@ -7,7 +7,7 @@ const fs = require("fs")
 const path = require("path")
 
 const ROOT = path.join(__dirname, "..")
-const FILES = ["Panel.qml", "QnetService.qml"].concat(
+const FILES = ["Panel.qml", "SquelchService.qml"].concat(
   fs.readdirSync(path.join(ROOT, "components")).filter((f) => f.endsWith(".qml")).map((f) => "components/" + f))
 
 function read(f) { return fs.readFileSync(path.join(ROOT, f), "utf8") }
@@ -269,7 +269,7 @@ test("the watchdog view is the third pushed view: Panel opens it (key 3, IPC, th
   assert.match(panel, /else if \(page === "watchdog"\) wdActivate\(id, item\)/)
   // an action runs through argvWatchdog and tells the watcher to read the devices again
   assert.match(panel, /Model\.argvWatchdog\(bin, verb, args\)/)
-  assert.match(panel, /QnetService\.send\("devices"\)/)
+  assert.match(panel, /SquelchService\.send\("devices"\)/)
   assert.match(panel, /wdAction\("exempt-default", \["on"\]\)/, "the confirm turns the mode on")
   assert.match(panel, /wdAction\("exempt-default", \["off"\]\)/, "and back is at once")
   const views = fs.readFileSync(path.join(ROOT, "components", "WatchdogView.qml"), "utf8")
@@ -393,7 +393,7 @@ test("a ticket's buttons are dead while an action runs, and one action runs at a
   const panel = read("Panel.qml")
   assert.match(panel, /readonly property bool wdBusy: wdRunning > 0 \|\| wdSettling/)
   assert.match(panel, /if \(wdRunning === 0 && \(!wdSettling \|\| o\.chain === true\)\) return wdStart\(verb, args, done, o\)/, "one runs at a time; the others wait their turn (tests/wdaction.test.js)")
-  assert.match(panel, /QnetService\.send\("devices"\)/)
+  assert.match(panel, /SquelchService\.send\("devices"\)/)
   // every call goes through argvWatchdog, so nothing is built by hand
   const wd = panel.slice(panel.indexOf("function wdDismissAll()"), panel.indexOf("// -- Wi-Fi"))
   assert.doesNotMatch(wd, /runCli\(/, "the tab's actions all go through wdAction")
@@ -540,8 +540,8 @@ test("the keys Model.js hands back for captions, states and tips all have text",
 
 test("the manifest is the one SPEC asks for", () => {
   const m = JSON.parse(read("manifest.json"))
-  assert.equal(m.id, "qqq.qnet")
-  assert.equal(m.name, "qnet")
+  assert.equal(m.id, "qqq.squelch")
+  assert.equal(m.name, "squelch")
   assert.deepEqual(m.kinds, ["bar-widget"])
   assert.equal(m.entryPoints.barWidget, "Panel.qml")
   assert.equal(m.barWidget.category, "Network")
@@ -549,10 +549,10 @@ test("the manifest is the one SPEC asks for", () => {
 })
 
 test("one watch process: the service is a singleton and Panel never starts a poller", () => {
-  assert.match(read("qmldir"), /^singleton QnetService 1\.0 QnetService\.qml$/m)
-  assert.match(read("QnetService.qml"), /^pragma Singleton/m)
+  assert.match(read("qmldir"), /^singleton SquelchService 1\.0 SquelchService\.qml$/m)
+  assert.match(read("SquelchService.qml"), /^pragma Singleton/m)
   assert.doesNotMatch(read("Panel.qml"), /"watch"/)
-  assert.equal((read("QnetService.qml").match(/command = \[bin, "watch"\]/g) || []).length, 1)
+  assert.equal((read("SquelchService.qml").match(/command = \[bin, "watch"\]/g) || []).length, 1)
 })
 
 test("the Text scanner itself: it finds a Text without PlainText and skips TextField", () => {

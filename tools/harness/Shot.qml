@@ -1,7 +1,7 @@
 // Renders the whole panel (Panel.qml) to a PNG; run through tools/shot:
 //   qml6 -I imports Shot.qml -- <fixture.json> <out.png> [ui.json]
-// The panel is the real one: it loads QnetService from the plugin's qmldir,
-// whose `qnet watch` is the Process stub in imports/Quickshell/Io, which says
+// The panel is the real one: it loads SquelchService from the plugin's qmldir,
+// whose `squelch watch` is the Process stub in imports/Quickshell/Io, which says
 // the fixture as its one state line. Everything the panel imports from the
 // shell (qs.Ui, qs.Commons, Quickshell) is a stub from imports/.
 //
@@ -68,7 +68,7 @@ Window {
         // the shell, where it runs from the start. A panel built before the
         // first state makes the route draw once from an empty one (a transient
         // "Unable to assign [undefined] to y" in ResolverChain).
-        active: Plugin.QnetService.haveState
+        active: Plugin.SquelchService.haveState
         source: Qt.resolvedUrl("../../Panel.qml")
         onStatusChanged: if (status === Loader.Error) win.fail("cannot load Panel.qml")
       }

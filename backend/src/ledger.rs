@@ -1,4 +1,4 @@
-//! A tally of the queries qnet itself sends to the Pi-hole (canary, upstream
+//! A tally of the queries squelch itself sends to the Pi-hole (canary, upstream
 //! check, retries), so they can be subtracted from "today's" numbers. The
 //! Pi-hole keeps a rolling 24 hours; the tally keeps 10-minute buckets for
 //! the same window and survives restarts.
@@ -157,7 +157,7 @@ mod tests {
     #[test]
     fn survives_a_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("self-queries.json");
+        let p = dir.path().join("squelch").join("self-queries.json");
         let mut l = Ledger::default();
         l.add(2_000_000.0, 7, 5);
         l.save(&p).unwrap();

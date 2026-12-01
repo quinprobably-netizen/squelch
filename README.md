@@ -1,8 +1,12 @@
-# qnet (`qqq.qnet`)
+# squelch (`qqq.squelch`)
 
 Wi-Fi and network panel for the Omarchy bar. It replaces `omarchy.network` and
 knows about the Pi-hole on the LAN. It is a thin QML panel over a Rust binary,
-`~/.local/bin/qnet`.
+`~/.local/bin/squelch`.
+
+Formerly **qnet** (renamed 2026-12-01). The first start moves `~/.config/qnet`,
+`~/.local/state/qnet`, `$XDG_RUNTIME_DIR/qnet` and the `qnet` keyring entry to
+the squelch names. The Pi-hole canary keeps its old name, `qnet-canary.invalid`.
 
 - **Main view, "the Route":** PC → AP → Pi-hole → upstream, with live figures on
   each hop.
@@ -38,12 +42,12 @@ knows about the Pi-hole on the LAN. It is a thin QML panel over a Rust binary,
     trouble ticket: what rang, which device, what it means, Dismiss (which
     clears the Pi's screen too). Enter does the same from the keyboard.
   - The foot sets or clears the PIN of the Pi's screen: four digits, sent to
-    `qnet watchdog pin set` on stdin and kept only as a hash.
+    `squelch watchdog pin set` on stdin and kept only as a hash.
   - The card is 520 px wide while this view is up (the board is 488).
 - **Failover:** when the Pi-hole stops answering (≥30 s, and its pinned API is
   also dead), the *runtime* DNS switches to the trusted router or Quad9. It
   switches back on recovery. The saved profile is never written.
-- **Watchdog (qberrypi):** when the Pi-hole is a qberrypi, qnet reads its
+- **Watchdog (qberrypi):** when the Pi-hole is a qberrypi, squelch reads its
   watchdog.
   - Alerts and devices are in the state JSON (`watchdog`), and new alerts raise
     desktop notifications (3 a minute, then "N more alerts").
@@ -51,7 +55,7 @@ knows about the Pi-hole on the LAN. It is a thin QML panel over a Rust binary,
     pushed back after a Pi reboot.
   - A device can have **ADS PASS** (it is exempt from ad blocking; threat
     blocking stays): the list is kept on this PC (in a file of its own, so
-    that an older qnet cannot rewrite it away) and pushed to the Pi like the
+    that an older squelch cannot rewrite it away) and pushed to the Pi like the
     known list. A Pi that does not support it yet is told so by the commands
     and left alone by the watcher until the next login session, and nothing
     else is affected.
@@ -65,8 +69,8 @@ knows about the Pi-hole on the LAN. It is a thin QML panel over a Rust binary,
   - **The Pi's front panel** can give a device ADS PASS or take it away (in the
     exempt-by-default mode: put it on the block list or take it off), and its
     edit is newer than the list this PC pushed. Before it pushes either list,
-    and whenever it reads the devices, qnet looks at the Pi's lists and the
-    Pi's revision: when the panel changed a list, qnet **adopts** it instead of
+    and whenever it reads the devices, squelch looks at the Pi's lists and the
+    Pi's revision: when the panel changed a list, squelch **adopts** it instead of
     pushing its older one over it. Every push carries the revision it was made
     on (`if_rev`), so a push that the panel overtook is refused by the Pi, read
     again and decided again. A list that was edited here and not pushed yet
@@ -87,7 +91,7 @@ knows about the Pi-hole on the LAN. It is a thin QML panel over a Rust binary,
     alert at once. The watcher takes the line `devices` on stdin as `refresh`
     that also has the Pi's devices read at the next poll, so the panel sees its
     own edit at once.
-  - **Panel PIN:** `qnet watchdog pin set` asks for four digits (on stdin,
+  - **Panel PIN:** `squelch watchdog pin set` asks for four digits (on stdin,
     never on the command line, no echo on a terminal) and keeps only their
     hash, which it pushes to the Pi after every login and restart so that the
     panel's lock holds. `pin clear` takes the PIN off the running Pi.
@@ -99,27 +103,27 @@ Details: `SPEC.md`.
 ## Install / update
 
 ```
-./install.sh                 # builds to ~/.cache/qnet/target, installs ~/.local/bin/qnet
+./install.sh                 # builds to ~/.cache/squelch/target, installs ~/.local/bin/squelch
 omarchy restart shell        # QML hot-reload is unreliable; restart to load edits
-qnet pihole setup [address]  # once, in a terminal: pins the cert, stores an app password in the keyring
-qnet watchdog alerts         # qberrypi only: its alerts, one JSON line
-qnet watchdog ack <id>       # acknowledge an alert
-qnet watchdog ack-all        # acknowledge every alert that is not acknowledged yet, in one call
-qnet watchdog devices        # its devices (also its labels, gates, fixed/always, revision), and what this PC knows of them
-qnet watchdog know <mac> [label...]   # add to the known list; pushed to the Pi
-qnet watchdog forget <mac>   # take a device off the list
-qnet watchdog label <mac> [label...]  # this PC's name for a device, on every list that holds it; no words clear it
-qnet watchdog exempt <mac> [label...]   # ADS PASS for it (also marks it known); pushed to the Pi. Alias: ads-pass
-qnet watchdog unexempt <mac> # ads blocked again; the device stays known. Alias: ads-block
-qnet watchdog exempt-default on|off   # every device has ADS PASS but the blocked ones (threats stay blocked)
-qnet watchdog block <mac> [label...]  # keep it fully blocked in that mode (also marks it known, takes it off the ADS PASS list)
-qnet watchdog unblock <mac>  # take it off the block list
-qnet watchdog block-this     # block this computer: the interface of the default route, labelled with the hostname
-qnet watchdog patch <mac> pass|blocked  # one device's cord, in either mode: ADS PASS or blocked; shuts its open gate
-qnet watchdog gate <mac> <secs>         # ADS PASS for a while: 1 to 3600 seconds, 0 shuts the gate (the Pi keeps it in memory)
-qnet watchdog know-all       # add every device the Pi has seen
-qnet watchdog pin set        # the panel's PIN: four digits on stdin (no echo on a terminal); only the hash is kept
-qnet watchdog pin clear      # take the PIN off the running Pi
+squelch pihole setup [address]  # once, in a terminal: pins the cert, stores an app password in the keyring
+squelch watchdog alerts         # qberrypi only: its alerts, one JSON line
+squelch watchdog ack <id>       # acknowledge an alert
+squelch watchdog ack-all        # acknowledge every alert that is not acknowledged yet, in one call
+squelch watchdog devices        # its devices (also its labels, gates, fixed/always, revision), and what this PC knows of them
+squelch watchdog know <mac> [label...]   # add to the known list; pushed to the Pi
+squelch watchdog forget <mac>   # take a device off the list
+squelch watchdog label <mac> [label...]  # this PC's name for a device, on every list that holds it; no words clear it
+squelch watchdog exempt <mac> [label...]   # ADS PASS for it (also marks it known); pushed to the Pi. Alias: ads-pass
+squelch watchdog unexempt <mac> # ads blocked again; the device stays known. Alias: ads-block
+squelch watchdog exempt-default on|off   # every device has ADS PASS but the blocked ones (threats stay blocked)
+squelch watchdog block <mac> [label...]  # keep it fully blocked in that mode (also marks it known, takes it off the ADS PASS list)
+squelch watchdog unblock <mac>  # take it off the block list
+squelch watchdog block-this     # block this computer: the interface of the default route, labelled with the hostname
+squelch watchdog patch <mac> pass|blocked  # one device's cord, in either mode: ADS PASS or blocked; shuts its open gate
+squelch watchdog gate <mac> <secs>         # ADS PASS for a while: 1 to 3600 seconds, 0 shuts the gate (the Pi keeps it in memory)
+squelch watchdog know-all       # add every device the Pi has seen
+squelch watchdog pin set        # the panel's PIN: four digits on stdin (no echo on a terminal); only the hash is kept
+squelch watchdog pin clear      # take the PIN off the running Pi
 ```
 
 `ads-pass` and `ads-block` are the panel's words for `exempt` and `unexempt`
@@ -127,7 +131,7 @@ qnet watchdog pin clear      # take the PIN off the running Pi
 device; it is not `block`, which is the exempt-by-default mode's block list. In
 that mode the block list decides, so use `block` and `unblock` there.
 
-- IPC: `omarchy-shell qqq.qnet toggle | open | close | view <main|wifi|dns|watchdog>`.
+- IPC: `omarchy-shell qqq.squelch toggle | open | close | view <main|wifi|dns|watchdog>`.
 - Keybinding: `SUPER + CTRL + N`, rebound in `~/.config/hypr/bindings.lua`.
 - Run cargo from inside `backend/`, or `.cargo/config.toml` is skipped and
   `backend/target` lands in the watched plugin tree.
@@ -140,7 +144,7 @@ tools/shot --scale 2 tests/fixtures/healthy.json docs/shots/x.png tools/harness/
 ```
 
 Renders the whole panel to a PNG without the shell (`/usr/bin/qml6`, offscreen,
-software). `Panel.qml`, `QnetService.qml` and `components/` are the real ones;
+software). `Panel.qml`, `SquelchService.qml` and `components/` are the real ones;
 what the shell provides (`qs.Ui`, `qs.Commons`, `Quickshell`, `Quickshell.Io`)
 is a stub in `tools/harness/imports/`: the Amethyst colours, JetBrainsMono Nerd
 Font at the shell's `Style.font` sizes, `i18n/en.json` for the words, motion off
@@ -150,7 +154,7 @@ draws it, on the page colour with a 24 px margin: as wide as the panel asks for
 border) for its content column (456 px, and 488 px for the board). `--scale 2`
 gives the 2x of the mockup stills.
 
-- **Fixture:** a full state JSON. The fake `qnet watch` (the `Process` stub) says
+- **Fixture:** a full state JSON. The fake `squelch watch` (the `Process` stub) says
   it as its one state line. Its unix times are moved by `now - 1794122700` (the
   tests' clock), so ages and countdowns read as when it was written. A time is a
   number over 1e9 named `*Unix`, `*At`, `*Until`, `*Since`, `since`, `until` or
@@ -208,7 +212,7 @@ Mostly subtractions. Do not add identity elements before the owner rates 3b.
    - warning wording when router trust rests on the MAC.
 9. **No silent passes:**
    - the downgrade check reports "unknown" on timeout (or reads the journal);
-   - adopt only fallbacks qnet recognises;
+   - adopt only fallbacks squelch recognises;
    - gravity empty or stale counts as degraded.
 
 ## Known issues (open, from round 3)
@@ -230,7 +234,7 @@ Mostly subtractions. Do not add identity elements before the owner rates 3b.
 - The canary proves the exact deny list, not gravity. Gravity health (count
   and age) is not checked.
 - The own-query ledger covers only ~110 min of the 24 h window, and upstream
-  shares include qnet's own probes.
+  shares include squelch's own probes.
 
 **Engineering.**
 - NM device PropertiesChanged signals (Rx/TxBytes etc.) trigger full re-reads

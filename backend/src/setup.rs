@@ -1,4 +1,4 @@
-//! `qnet pihole setup <addr>`: pin the Pi-hole's certificate, create an app
+//! `squelch pihole setup <addr>`: pin the Pi-hole's certificate, create an app
 //! password, keep it in the keyring and write the config.
 //!
 //! Interactive by design: the web password is typed at a prompt (never an
@@ -20,6 +20,8 @@ use crate::util::format_fingerprint;
 
 /// The dedicated canary: a name that exists only as an exact deny entry, so
 /// the health probe never touches gravity stats or a real domain.
+/// It keeps the project's old name (qnet): the entry already lives on the
+/// Pi-hole, and renaming it would need a change there.
 pub const DEDICATED_CANARY: &str = "qnet-canary.invalid";
 
 pub trait Prompter {
@@ -67,7 +69,7 @@ fn web_password(pw: &str) -> crate::pihole::PasswordFn {
 fn add_canary_domain(ph: &mut Pihole) -> Result<bool, String> {
     let body = json!({
         "domain": DEDICATED_CANARY,
-        "comment": "qnet canary",
+        "comment": "squelch canary",
         "groups": [0],
         "enabled": true,
     });
@@ -239,7 +241,7 @@ pub fn run(
     let canary = match add_canary_domain(&mut ph) {
         Ok(true) => {
             prompt.say(&format!(
-                "Added {DEDICATED_CANARY} to the deny list (comment \"qnet canary\")."
+                "Added {DEDICATED_CANARY} to the deny list (comment \"squelch canary\")."
             ));
             "added"
         }
@@ -433,7 +435,7 @@ mod tests {
         let log: Log = Arc::default();
         let srv = fake_pihole("", log.clone());
         let dir = tempfile::tempdir().unwrap();
-        let cfgp = dir.path().join("qnet").join("config.toml");
+        let cfgp = dir.path().join("squelch").join("config.toml");
         let store = Store {
             has: false,
             stored: RefCell::new(vec![]),
@@ -612,7 +614,7 @@ mod tests {
             .find(|l| l.starts_with("POST /api/domains/deny/exact"))
             .unwrap();
         assert!(post.contains(r#""domain":"qnet-canary.invalid""#), "{post}");
-        assert!(post.contains(r#""comment":"qnet canary""#));
+        assert!(post.contains(r#""comment":"squelch canary""#));
         assert_eq!(
             log.iter()
                 .filter(|l| l.starts_with("POST /api/domains"))

@@ -1,4 +1,4 @@
-# qnet: watchdog support (plan)
+# squelch: watchdog support (plan)
 
 Date: 2026-11-11. Branch `watchdog`. Backend and CLI only: no QML or panel
 changes (a UI comes later, after mockups). The data is exposed in the watcher's
@@ -17,7 +17,7 @@ Pi-hole API. Its endpoints, all under `/api/qbp/` (exact JSON from qberrypi's
 | `PUT devices/known` | `{"known":[mac…],"append":bool,"complete":bool}` → `{"known":n}`; body cap 4096 bytes (≈200 MACs); a list takes effect on the `complete` chunk; Pi keeps at most 1024 |
 
 Kinds raised today: `new_device`, `arp_spoof`, `dga`, `tunnel`, `beacon`,
-`burst`, `threat`, `rebind`. A real Pi-hole answers 404 on all of these: qnet
+`burst`, `threat`, `rebind`. A real Pi-hole answers 404 on all of these: squelch
 then calls the watchdog **absent** and behaves exactly as before.
 
 ## Design
@@ -31,7 +31,7 @@ then calls the watchdog **absent** and behaves exactly as before.
   dropped, strings cleaned of control characters and capped), the qbp calls
   (`Absent` on 404), titles by kind, notification escaping, burst folding,
   known-list chunking, and the one-cycle poll logic used by the API thread.
-- `wdstore.rs` (new): the PC-side store `~/.local/state/qnet/watchdog.json`
+- `wdstore.rs` (new): the PC-side store `~/.local/state/squelch/watchdog.json`
   (0600, `util::atomic_write`, read-modify-write under a blocking-with-timeout
   `flock` on `watchdog.lock`, since the CLI and the watcher both write it;
   a file that cannot be read or parsed is renamed `watchdog.json.bad-<unix
@@ -45,12 +45,12 @@ then calls the watchdog **absent** and behaves exactly as before.
     instances already got a desktop notification, so a shell restart does not
     repeat them;
   - `absentFor`: `"<addr>|<pin>"` of a Pi-hole found to have no watchdog; a
-    closed qnet makes no request while it matches the configured one.
+    closed squelch makes no request while it matches the configured one.
 - `threads.rs`: the API thread runs the watchdog cycle; `Event::Watchdog(WatchdogReport)`
   carries the result to the main thread. Injected deps (`WatchdogDeps`: store
   path, notifier) so tests never touch the real state dir or `notify-send`.
 - `state.rs` / `watch.rs`: a top-level `watchdog` object in the state JSON.
-- `main.rs`: `qnet watchdog …` verbs.
+- `main.rs`: `squelch watchdog …` verbs.
 - `desktop_notify` passes `--` before the title so a body/title starting with
   `-` is never read as a `notify-send` option.
 
@@ -61,7 +61,7 @@ on 404. Once absent, no qbp request is made again until a new config or a new
 login session (one extra request per session, never per poll). While the
 panel is **closed**:
 - one presence check `ApiTiming::wd_first_delay` (30 s) after start, which
-  logs in; if absent, the thread logs out again at once (closed qnet holds no
+  logs in; if absent, the thread logs out again at once (closed squelch holds no
   session, as today);
 - an auth failure (missing secret, locked keyring) parks the closed poll until
   the next `Open`/`Config`, so a locked keyring is never asked every minute;
@@ -71,7 +71,7 @@ panel is **closed**:
   success, `Open` or `Config`;
 - the absent verdict is saved in the store (`absentFor`) when the poller goes
   absent and cleared when it sees a watchdog: while it matches the configured
-  address and pin, a closed qnet schedules no poll at all (no client, no
+  address and pin, a closed squelch schedules no poll at all (no client, no
   keyring, no request), also after a restart. Open polls still look once per
   session.
 
@@ -151,12 +151,12 @@ everything is empty and `status` says why.
 
 | Verb | Result |
 |---|---|
-| `qnet watchdog alerts` | `{"ok":true,"rev","suppressed","alerts":[…]}` (all alerts, `since` 0) |
-| `qnet watchdog ack <id>` | looks the id up for its key, `POST …/ack`, records the key: `{"ok":true,"id","key"}`; `not-found` |
-| `qnet watchdog devices` | `{"ok":true,"knownList","devices":[{mac,ipv4,hostname,firstUnix,lastUnix,knownOnPi,known,label}],"knownOffline":[{mac,label,firstSeen}]}` |
-| `qnet watchdog know <mac> [label]` | edits the PC list, then pushes it: `{"ok":true,"mac","known":n,"seeded"?:n,"pushed":bool,"pushError"?}`; on an empty PC list and a Pi that is `learned` or `received`, the Pi's `known` devices are put on the list first (`seeded`) so the push does not replace a list the Pi made itself |
-| `qnet watchdog forget <mac>` | as `know`; `not-found` if not on the list |
-| `qnet watchdog know-all` | adds every device the Pi has seen: `{"ok":true,"added":n,"known":n,"pushed":bool}` |
+| `squelch watchdog alerts` | `{"ok":true,"rev","suppressed","alerts":[…]}` (all alerts, `since` 0) |
+| `squelch watchdog ack <id>` | looks the id up for its key, `POST …/ack`, records the key: `{"ok":true,"id","key"}`; `not-found` |
+| `squelch watchdog devices` | `{"ok":true,"knownList","devices":[{mac,ipv4,hostname,firstUnix,lastUnix,knownOnPi,known,label}],"knownOffline":[{mac,label,firstSeen}]}` |
+| `squelch watchdog know <mac> [label]` | edits the PC list, then pushes it: `{"ok":true,"mac","known":n,"seeded"?:n,"pushed":bool,"pushError"?}`; on an empty PC list and a Pi that is `learned` or `received`, the Pi's `known` devices are put on the list first (`seeded`) so the push does not replace a list the Pi made itself |
+| `squelch watchdog forget <mac>` | as `know`; `not-found` if not on the list |
+| `squelch watchdog know-all` | adds every device the Pi has seen: `{"ok":true,"added":n,"known":n,"pushed":bool}` |
 
 Errors: `absent` (the Pi-hole has no watchdog), `not-found`, `invalid`, plus
 the existing `unconfigured`, `auth`, `interrupted`. `know`/`forget` still edit
@@ -173,7 +173,7 @@ the watcher pushes it later (`knownGen`).
 2. **Watcher:** the cycle in the API thread, cadence, presence,
    `Event::Watchdog`, the `watchdog` state object. Tests with the fake HTTPS
    server: a real Pi-hole (404) is absent, makes no further qbp requests and
-   closed qnet logs out; closed + present polls alerts only; a new session /
+   closed squelch logs out; closed + present polls alerts only; a new session /
    rev going backwards / `waiting` re-pushes acks and the chunked list;
    notification count and folding through the injected notifier; existing
    API-thread tests unchanged in meaning.

@@ -1,4 +1,4 @@
-//! The worker threads behind `qnet watch` and the messages they exchange with
+//! The worker threads behind `squelch watch` and the messages they exchange with
 //! the main thread. Everything environment-specific (what a probe does, how
 //! an API client is made) is injected, so the thread logic itself is tested
 //! with fakes: cadence, kick/stop handling and the order things shut down in.
@@ -641,7 +641,7 @@ impl WdRun {
     }
 
     /// The store says this Pi-hole has no watchdog (a real Pi-hole), and
-    /// nothing in this run has seen one: a closed qnet need not ask. An open
+    /// nothing in this run has seen one: a closed squelch need not ask. An open
     /// panel still looks once per session, which is how a change is noticed.
     fn absent_saved(&self) -> bool {
         self.poller.presence() != Presence::Present
@@ -711,7 +711,7 @@ impl WdRun {
     ///
     /// What comes next depends on how it went: another cycle after
     /// `wd_closed_every`; none at all when the Pi-hole has no watchdog (the
-    /// session is ended at once, as a closed qnet holds none; the verdict is
+    /// session is ended at once, as a closed squelch holds none; the verdict is
     /// saved, so the next start does not ask either) or on an auth failure
     /// (parked, session dropped); after a failure, see
     /// [`failure_delay`](Self::failure_delay).
@@ -1040,7 +1040,7 @@ pub fn classify_nm_signal(path: &str) -> NmKind {
 /// The `notify-send` arguments for a notification. The `--` ends the options,
 /// so a title that starts with `-` is text, never an option.
 fn notify_args<'a>(title: &'a str, body: &'a str) -> [&'a str; 5] {
-    ["-a", "qnet", "--", title, body]
+    ["-a", "squelch", "--", title, body]
 }
 
 /// `notify-send` in the background; failures are ignored.
@@ -1066,7 +1066,7 @@ mod tests {
     fn notify_send_gets_a_double_dash_before_the_title() {
         assert_eq!(
             notify_args("Title", "Body"),
-            ["-a", "qnet", "--", "Title", "Body"]
+            ["-a", "squelch", "--", "Title", "Body"]
         );
         // Text that looks like options stays after the `--`.
         let args = notify_args("--help", "-a evil");
@@ -2996,11 +2996,11 @@ mod tests {
             check_api(p.address, &wrong, Duration::from_millis(1500)),
             ApiLiveness::Mismatch
         );
-        let gw: Ipv4Addr = std::env::var("QNET_LIVE_GATEWAY")
+        let gw: Ipv4Addr = std::env::var("SQUELCH_LIVE_GATEWAY")
             .unwrap_or_else(|_| "192.168.1.1".into())
             .parse()
             .unwrap();
-        let iface = std::env::var("QNET_LIVE_IFACE").unwrap_or_else(|_| "wlp7s0".into());
+        let iface = std::env::var("SQUELCH_LIVE_IFACE").unwrap_or_else(|_| "wlp7s0".into());
         let mac = crate::neigh::mac_of(gw, &iface).expect("gateway in the neighbour table");
         eprintln!(
             "gateway {gw} on {iface} is {}",

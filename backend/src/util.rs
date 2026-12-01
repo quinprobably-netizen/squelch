@@ -105,8 +105,8 @@ pub fn home_dir() -> PathBuf {
 
 pub fn config_dir() -> PathBuf {
     match std::env::var_os("XDG_CONFIG_HOME") {
-        Some(v) if !v.is_empty() => PathBuf::from(v).join("qnet"),
-        _ => home_dir().join(".config").join("qnet"),
+        Some(v) if !v.is_empty() => PathBuf::from(v).join("squelch"),
+        _ => home_dir().join(".config").join("squelch"),
     }
 }
 
@@ -116,17 +116,61 @@ pub fn config_path() -> PathBuf {
 
 pub fn state_dir() -> PathBuf {
     match std::env::var_os("XDG_STATE_HOME") {
-        Some(v) if !v.is_empty() => PathBuf::from(v).join("qnet"),
-        _ => home_dir().join(".local").join("state").join("qnet"),
+        Some(v) if !v.is_empty() => PathBuf::from(v).join("squelch"),
+        _ => home_dir().join(".local").join("state").join("squelch"),
     }
 }
 
-/// `$XDG_RUNTIME_DIR/qnet`, the home of the small cross-process files (the
+/// The name this project had until 2026-12-01. Its config, state and runtime
+/// directories (and its keyring entry, see `config::lookup_password`) are
+/// moved to the squelch names on first start; see `migrate_legacy_dirs`.
+pub const LEGACY_NAME: &str = "qnet";
+
+/// Move `new`'s qnet-era sibling (same parent, named `LEGACY_NAME`) to `new`,
+/// once: only when `new` is missing and the old one is a directory. A rename,
+/// so nothing is copied and nothing is lost; returns whether it moved one.
+pub fn migrate_dir(new: &Path) -> io::Result<bool> {
+    let Some(old) = new.parent().map(|p| p.join(LEGACY_NAME)) else {
+        return Ok(false);
+    };
+    if old == new || new.symlink_metadata().is_ok() || !old.is_dir() {
+        return Ok(false);
+    }
+    match fs::rename(&old, new) {
+        Ok(()) => Ok(true),
+        // Another squelch process moved it (or made the new one) first.
+        Err(_) if new.symlink_metadata().is_ok() => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// The one-time move from qnet to squelch: config, state and runtime
+/// directories. Run at the top of `main`, before anything opens them. A
+/// failure is reported and the old directory is left as it is.
+pub fn migrate_legacy_dirs() {
+    for new in [config_dir(), state_dir(), runtime_squelch_dir()] {
+        match migrate_dir(&new) {
+            Ok(true) => eprintln!(
+                "squelch: moved {} to {}",
+                new.with_file_name(LEGACY_NAME).display(),
+                new.display()
+            ),
+            Ok(false) => {}
+            Err(e) => eprintln!(
+                "squelch: could not move {} to {}: {e}",
+                new.with_file_name(LEGACY_NAME).display(),
+                new.display()
+            ),
+        }
+    }
+}
+
+/// `$XDG_RUNTIME_DIR/squelch`, the home of the small cross-process files (the
 /// session id, the DNS lock, the Wi-Fi throttles). Falls back to the state
 /// directory so a missing runtime dir never disables a safety guard.
-pub fn runtime_qnet_dir() -> PathBuf {
+pub fn runtime_squelch_dir() -> PathBuf {
     match std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        Some(rt) => PathBuf::from(rt).join("qnet"),
+        Some(rt) => PathBuf::from(rt).join("squelch"),
         None => state_dir(),
     }
 }
@@ -211,7 +255,7 @@ pub fn lock_wait(path: &Path, timeout: Duration) -> io::Result<Option<FileLock>>
     let (tx, rx) = mpsc::channel::<io::Result<FileLock>>();
     let helper_state = state.clone();
     thread::Builder::new()
-        .name("qnet-lock-wait".into())
+        .name("squelch-lock-wait".into())
         .spawn(move || {
             let got = flock_ex(&file, true).map(|_| FileLock { _file: file });
             if helper_state
@@ -267,11 +311,11 @@ pub fn harden_process() {
     }
 }
 
-/// `$XDG_RUNTIME_DIR/qnet/sid`, where the Pi-hole session id is kept so a
+/// `$XDG_RUNTIME_DIR/squelch/sid`, where the Pi-hole session id is kept so a
 /// restart can reuse a session the previous process could not log out of.
 pub fn sid_path() -> Option<PathBuf> {
     let rt = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty())?;
-    Some(PathBuf::from(rt).join("qnet").join("sid"))
+    Some(PathBuf::from(rt).join("squelch").join("sid"))
 }
 
 /// Create `dir` (and parents) and make sure the last component is mode 0700.
@@ -405,9 +449,34 @@ mod tests {
     }
 
     #[test]
+    fn migrate_dir_moves_the_qnet_directory_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("qnet");
+        let new = dir.path().join("squelch");
+        fs::create_dir_all(old.join("prev-dns")).unwrap();
+        fs::write(old.join("watchdog.json"), b"{}").unwrap();
+        assert!(migrate_dir(&new).unwrap());
+        assert!(!old.exists());
+        assert_eq!(fs::read(new.join("watchdog.json")).unwrap(), b"{}");
+        assert!(new.join("prev-dns").is_dir());
+        // Once only: a qnet directory made later is left alone.
+        fs::create_dir_all(&old).unwrap();
+        assert!(!migrate_dir(&new).unwrap());
+        assert!(old.is_dir());
+    }
+
+    #[test]
+    fn migrate_dir_with_nothing_old_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let new = dir.path().join("squelch");
+        assert!(!migrate_dir(&new).unwrap());
+        assert!(!new.exists());
+    }
+
+    #[test]
     fn try_lock_is_exclusive_and_released_on_drop() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("dns.lock");
+        let p = dir.path().join("squelch").join("dns.lock");
         let first = try_lock(&p).unwrap().expect("free lock");
         assert!(try_lock(&p).unwrap().is_none(), "busy while held");
         drop(first);
@@ -423,7 +492,7 @@ mod tests {
     #[test]
     fn lock_wait_takes_a_free_lock_and_waits_for_a_held_one() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("x.lock");
+        let p = dir.path().join("squelch").join("x.lock");
         let first = lock_wait(&p, Duration::from_secs(1))
             .unwrap()
             .expect("free");
@@ -443,7 +512,7 @@ mod tests {
     #[test]
     fn lock_wait_times_out_and_the_late_lock_is_let_go() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("x.lock");
+        let p = dir.path().join("squelch").join("x.lock");
         let held = try_lock(&p).unwrap().expect("free");
         let t0 = std::time::Instant::now();
         assert!(lock_wait(&p, Duration::from_millis(150)).unwrap().is_none());
@@ -469,7 +538,7 @@ mod tests {
     #[test]
     fn a_waiter_is_not_starved_by_a_holder_that_takes_the_lock_again_at_once() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("x.lock");
+        let p = dir.path().join("squelch").join("x.lock");
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (p2, stop2) = (p.clone(), stop.clone());
         // A greedy holder: release, and take it again with no pause.
@@ -495,7 +564,7 @@ mod tests {
     #[test]
     fn runtime_dir_falls_back_to_state() {
         // Only the shape is checked; the environment is the test runner's.
-        let d = runtime_qnet_dir();
-        assert!(d.ends_with("qnet"));
+        let d = runtime_squelch_dir();
+        assert!(d.ends_with("squelch"));
     }
 }

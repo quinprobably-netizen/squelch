@@ -370,7 +370,7 @@ impl Pihole {
     }
 
     /// Remove the saved session, but only if the file still holds `sid`:
-    /// another qnet may have logged in since and saved its own, which must
+    /// another squelch may have logged in since and saved its own, which must
     /// not be pulled out from under it.
     fn forget_saved_sid(&self, sid: &str) {
         let Some(path) = &self.sid_file else { return };
@@ -891,7 +891,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn write_sid(dir: &std::path::Path, addr: &str, sid: &str, mode: u32) -> std::path::PathBuf {
-        let p = dir.join("qnet").join("sid");
+        let p = dir.join("squelch").join("sid");
         crate::util::ensure_private_dir(p.parent().unwrap()).unwrap();
         std::fs::write(&p, json!({"address": addr, "sid": sid}).to_string()).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
@@ -910,7 +910,7 @@ mod tests {
             }
         });
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("qnet").join("sid");
+        let path = dir.path().join("squelch").join("sid");
         let mut p = Pihole::at(srv.addr, srv.fingerprint, pw("x"))
             .unwrap()
             .with_sid_file(path.clone());
@@ -999,7 +999,7 @@ mod tests {
         assert!(!c.resume_session(), "world-readable file is not trusted");
 
         let dir3 = tempfile::tempdir().unwrap();
-        let p3 = dir3.path().join("qnet").join("sid");
+        let p3 = dir3.path().join("squelch").join("sid");
         std::fs::create_dir_all(p3.parent().unwrap()).unwrap();
         std::fs::write(&p3, "not json").unwrap();
         std::fs::set_permissions(&p3, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -1037,7 +1037,7 @@ mod tests {
         ] {
             let srv = serve(1, move |_, _| Some(ok_json(bad)));
             let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("qnet").join("sid");
+            let path = dir.path().join("squelch").join("sid");
             let mut p = Pihole::at(srv.addr, srv.fingerprint, pw("x"))
                 .unwrap()
                 .with_sid_file(path.clone());
@@ -1080,14 +1080,14 @@ mod tests {
             }
         });
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("qnet").join("sid");
+        let path = dir.path().join("squelch").join("sid");
         let mut a = Pihole::at(srv.addr, srv.fingerprint, pw("x"))
             .unwrap()
             .with_sid_file(path.clone());
         a.login_with("x").unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(v["sid"], "SID-1");
-        // A newer qnet logs in and saves its own session in the same place.
+        // A newer squelch logs in and saves its own session in the same place.
         std::fs::write(
             &path,
             json!({"address": "127.0.0.1", "sid": "SID-OTHER"}).to_string(),
@@ -1127,7 +1127,7 @@ mod tests {
             }
         });
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("qnet").join("sid");
+        let path = dir.path().join("squelch").join("sid");
         let mut a = Pihole::at(srv.addr, srv.fingerprint, pw("x"))
             .unwrap()
             .with_sid_file(path.clone());

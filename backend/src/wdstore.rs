@@ -1,4 +1,4 @@
-//! The PC-side watchdog store (`~/.local/state/qnet/watchdog.json`, mode
+//! The PC-side watchdog store (`~/.local/state/squelch/watchdog.json`, mode
 //! 0600): which alerts were acknowledged here, the known-device list (with
 //! labels) that is pushed to the Pi, and which alert instances already got a
 //! desktop notification.
@@ -6,10 +6,10 @@
 //! The exempt-device list (the devices that skip ad blocking; also with
 //! labels, also pushed to the Pi, at most [`MAX_EXEMPT`] long) is part of the
 //! [`Store`] value but lives in a file of its own, `watchdog-exempt.json`
-//! beside it. A qnet from before the exempt list ignores fields it does not
+//! beside it. A squelch from before the exempt list ignores fields it does not
 //! know and writes `watchdog.json` back without them whenever it saves, so
 //! one file for both would let an older watcher still running after an
-//! upgrade erase the list; no older qnet knows the second file, so none can
+//! upgrade erase the list; no older squelch knows the second file, so none can
 //! touch it. The two files are always read and written together, under the
 //! one lock. A store from before the split has the exempt list in
 //! `watchdog.json`: it is read from there while the new file is absent, and
@@ -21,7 +21,7 @@
 //! list (the devices, at most [`MAX_BLOCK`], that stay fully blocked), pushed
 //! to the Pi as one policy with a generation counter pair of their own. A
 //! file from before the policy has none of those fields and loads as the mode
-//! off and an empty block list. (A qnet that has the exempt list but not the
+//! off and an empty block list. (A squelch that has the exempt list but not the
 //! policy rewrites this file without the policy's fields when it saves the
 //! exempt list: only a watcher that outlives an upgrade can do that.)
 //!
@@ -31,7 +31,7 @@
 //! rest of the file (mode 0600), and its `Debug` shows nothing of it. The
 //! Pi holds the PIN for the running boot only, so the watcher pushes it again
 //! after each start; with no hash and no edit waiting nothing is pushed, so
-//! that a PIN the Pi has in its own configuration is never cleared by a qnet
+//! that a PIN the Pi has in its own configuration is never cleared by a squelch
 //! that was never given one.
 //!
 //! The ADS PASS list and the block list are the Pi's front panel's to edit as
@@ -118,7 +118,7 @@ pub struct Store {
     pub notified: Vec<Notified>,
     /// `"<address>|<pin hex>"` of the Pi-hole that turned out to have no
     /// watchdog (a real Pi-hole): while the configured one is that one, a
-    /// closed qnet makes no watchdog request at all. Cleared when a watchdog
+    /// closed squelch makes no watchdog request at all. Cleared when a watchdog
     /// is seen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub absent_for: Option<String>,
@@ -803,7 +803,7 @@ fn lock_for(path: &Path) -> io::Result<crate::util::FileLock> {
     crate::util::lock_wait(&dir.join("watchdog.lock"), LOCK_WAIT)?.ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::TimedOut,
-            "the watchdog store is locked by another qnet",
+            "the watchdog store is locked by another squelch",
         )
     })
 }
@@ -828,7 +828,7 @@ fn set_aside(path: &Path) -> io::Result<PathBuf> {
     // Best effort: the file was private already, unless somebody edited it.
     let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600));
     eprintln!(
-        "qnet: the watchdog store could not be read; kept as {}",
+        "squelch: the watchdog store could not be read; kept as {}",
         target.display()
     );
     Ok(target)
@@ -928,7 +928,7 @@ mod tests {
     #[test]
     fn a_store_survives_a_save_and_load() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("watchdog.json");
+        let p = dir.path().join("squelch").join("watchdog.json");
         let mut s = Store::default();
         assert_eq!(s.version, 1);
         s.add_acked(&key(1), 100);
@@ -983,7 +983,7 @@ mod tests {
     #[test]
     fn save_makes_the_directory_private_and_the_file_0600() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("watchdog.json");
+        let p = dir.path().join("squelch").join("watchdog.json");
         Store::default().save(&p).unwrap();
         assert_eq!(mode(&p), 0o600);
         assert_eq!(mode(p.parent().unwrap()), 0o700);
@@ -1201,7 +1201,7 @@ mod tests {
     #[test]
     fn update_loads_changes_and_saves() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("watchdog.json");
+        let p = dir.path().join("squelch").join("watchdog.json");
         let n = update(&p, |s| {
             s.add_acked(&key(1), 1);
             s.acked.len()
@@ -1218,7 +1218,7 @@ mod tests {
     #[test]
     fn update_writes_only_when_something_changed() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("watchdog.json");
+        let p = dir.path().join("squelch").join("watchdog.json");
         // No change, no file.
         update(&p, |s| s.acked.len()).unwrap();
         assert!(!p.exists());
@@ -1254,7 +1254,7 @@ mod tests {
     #[test]
     fn update_keeps_a_corrupt_file_aside_instead_of_replacing_it() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("watchdog.json");
+        let p = dir.path().join("squelch").join("watchdog.json");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         // The labelled list the user would lose, damaged by a bad edit.
         let original = br#"{"version":1,"known":[{"mac":"02:00:00:00:00:01","label":"Printer"#;
@@ -1305,7 +1305,7 @@ mod tests {
     #[test]
     fn an_unreadable_path_is_kept_aside_and_a_missing_one_is_just_new() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("watchdog.json");
+        let p = dir.path().join("squelch").join("watchdog.json");
         // Missing: the default store, and no `.bad-*`.
         update(&p, |s| s.add_acked(&key(1), 1)).unwrap();
         assert!(bad_files(&p).is_empty());
@@ -1364,9 +1364,9 @@ mod tests {
     #[test]
     fn the_exempt_list_survives_a_save_and_load_in_a_file_of_its_own() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("watchdog.json");
+        let p = dir.path().join("squelch").join("watchdog.json");
         let ep = exempt_path(&p);
-        assert_eq!(ep, dir.path().join("qnet").join("watchdog-exempt.json"));
+        assert_eq!(ep, dir.path().join("squelch").join("watchdog-exempt.json"));
         let mut s = Store::default();
         assert!(s.add_exempt("02:00:00:00:00:AA", Some(" Smart TV "), 70));
         assert!(s.add_exempt(&mac(2), None, 80));
@@ -1434,9 +1434,9 @@ mod tests {
         assert_eq!(std::fs::read(exempt_path(&p)).unwrap(), before);
     }
 
-    /// What a qnet from before the exempt list writes to `watchdog.json`
+    /// What a squelch from before the exempt list writes to `watchdog.json`
     /// whenever it saves: the store without the fields it does not know.
-    fn rewrite_as_an_old_qnet(p: &Path, f: impl FnOnce(&mut Store)) {
+    fn rewrite_as_an_old_squelch(p: &Path, f: impl FnOnce(&mut Store)) {
         let mut s = Store::load(p);
         s.exempt.clear();
         s.exempt_gen = 0;
@@ -1446,7 +1446,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rewrite_of_the_store_by_a_qnet_that_does_not_know_the_exempt_list_leaves_it_intact() {
+    fn a_rewrite_of_the_store_by_a_squelch_that_does_not_know_the_exempt_list_leaves_it_intact() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("watchdog.json");
         update(&p, |s| {
@@ -1461,7 +1461,7 @@ mod tests {
 
         // A whole rewrite of watchdog.json, as an older watcher saving an
         // acknowledgement would make it (it carries no exempt field).
-        rewrite_as_an_old_qnet(&p, |s| {
+        rewrite_as_an_old_squelch(&p, |s| {
             s.add_acked(&key(9), 99);
         });
         let v: serde_json::Value =
@@ -1479,7 +1479,7 @@ mod tests {
         assert_eq!(got.known_macs(), [mac(1)]);
 
         // The same as plain JSON of the old shape, and for the next update
-        // of this qnet.
+        // of this squelch.
         std::fs::write(
             &p,
             r#"{"version":1,"acked":[],"known":[],"knownGen":0,"pushedKnownGen":0,"notified":[]}"#,
@@ -1532,7 +1532,7 @@ mod tests {
         assert!(bad_files(&p).is_empty());
 
         // From then on the new file wins over a stale watchdog.json (an
-        // older qnet cannot bring one back, but a restored backup could).
+        // older squelch cannot bring one back, but a restored backup could).
         std::fs::write(
             &p,
             first_builds.replace("\"exemptGen\":3", "\"exemptGen\":9"),
@@ -1747,7 +1747,7 @@ mod tests {
     #[test]
     fn the_policy_survives_a_save_and_load_in_the_exempt_file() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("watchdog.json");
+        let p = dir.path().join("squelch").join("watchdog.json");
         let ep = exempt_path(&p);
         let mut s = Store::default();
         assert!(!s.exempt_default && s.block.is_empty());
@@ -2081,7 +2081,7 @@ mod tests {
     fn the_pin_hash_lives_in_the_exempt_file_and_survives_a_save_and_load() {
         use crate::pinhash;
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("watchdog.json");
+        let p = dir.path().join("squelch").join("watchdog.json");
         let ep = exempt_path(&p);
         let hash = pinhash::hash_with_salt("1234", [3; 16]).unwrap();
         let mut s = Store::default();
@@ -2164,7 +2164,7 @@ mod tests {
     #[test]
     fn update_serialises_concurrent_writers() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("watchdog.json");
+        let p = dir.path().join("squelch").join("watchdog.json");
         std::thread::scope(|scope| {
             for t in 0..2usize {
                 let p = p.clone();
@@ -2187,7 +2187,7 @@ mod tests {
     #[test]
     fn update_gives_up_when_the_lock_stays_taken() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("watchdog.json");
+        let p = dir.path().join("squelch").join("watchdog.json");
         let lock_path = p.parent().unwrap().join("watchdog.lock");
         let held = crate::util::try_lock(&lock_path).unwrap().expect("free");
         let t0 = Instant::now();
@@ -2208,7 +2208,7 @@ mod tests {
     #[test]
     fn update_waits_for_a_lock_that_is_released_in_time() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("watchdog.json");
+        let p = dir.path().join("squelch").join("watchdog.json");
         let lock_path = p.parent().unwrap().join("watchdog.lock");
         let held = crate::util::try_lock(&lock_path).unwrap().expect("free");
         let releaser = std::thread::spawn(move || {

@@ -14,7 +14,7 @@ import "../Model.js" as Model
 // digits (numbers only, dots on screen): it takes the keys while it is open,
 // Enter or Set sends it, Cancel or Esc closes it. The digits are read, the
 // field is emptied in the same breath (Panel.wdSubmitPin) and they go to
-// `qnet watchdog pin set` on its stdin and nowhere else: not on a command
+// `squelch watchdog pin set` on its stdin and nowhere else: not on a command
 // line, not in a property that outlives the call, not in a log. Anything but
 // exactly four digits is refused here, in words under the footer's hint.
 //

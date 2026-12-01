@@ -301,7 +301,7 @@ test("before the first probe: the same route, dim, nothing flowing", () => {
   assert.equal(r.flow.live, false)
 })
 
-test("with qnet down there is no route to draw", () => {
+test("with squelch down there is no route to draw", () => {
   const down = Model.effective(state("healthy"), Model.emptyPending(), NOW_MS, NOW_MS, true)
   const r = Model.routeModel(down, 0)
   assert.equal(r.kind, "nobackend")

@@ -7,15 +7,15 @@ import "Model.js" as Model
 import "lib/tokens.js" as Tokens
 import "components"
 
-// qnet: the network panel for the bar. It replaces omarchy.network and tells
+// squelch: the network panel for the bar. It replaces omarchy.network and tells
 // the truth about DNS: the resolver that answers is read per link from
 // systemd-resolved, and a Pi-hole's health, blocking and day of queries come
-// from the `qnet` backend (backend/, installed as ~/.local/bin/qnet).
+// from the `squelch` backend (backend/, installed as ~/.local/bin/squelch).
 //
 // This file is presentation plus the glue: it holds the UI state (cursor,
 // pending requests, inline errors) and runs the actions. What to show and
 // what to run is decided in Model.js (pure, tested under tests/). The state
-// itself comes from QnetService, the single `qnet watch` child the whole
+// itself comes from SquelchService, the single `squelch watch` child the whole
 // shell shares; the bar makes one widget per monitor, and each of them reads
 // that one service and tells it when its panel opens and closes.
 //
@@ -29,12 +29,12 @@ import "components"
 // the view that is up (Model.focusRows), and the pointer moves the same cursor.
 Panel {
   id: root
-  moduleName: "qqq.qnet"
-  ipcTarget: "qqq.qnet"
+  moduleName: "qqq.squelch"
+  ipcTarget: "qqq.squelch"
   // Own the IpcHandler (below), as the other plugin panels do.
   manageIpc: false
 
-  readonly property string bin: QnetService.bin
+  readonly property string bin: SquelchService.bin
 
   Commons.Translations { id: tr; directory: Qt.resolvedUrl("i18n") }
   readonly property var strings: tr
@@ -86,10 +86,10 @@ Panel {
   // -------------------------------------------------------------- state
   // rawState is the newest snapshot from the service; the view is that with
   // this panel's pending requests laid on it, which is what everything draws.
-  readonly property var rawState: QnetService.snapshot
+  readonly property var rawState: SquelchService.snapshot
   property var pending: Model.emptyPending()
   property double nowMs: Date.now()
-  readonly property var view: Model.effective(rawState, pending, QnetService.appliedMs, nowMs, QnetService.down)
+  readonly property var view: Model.effective(rawState, pending, SquelchService.appliedMs, nowMs, SquelchService.down)
   readonly property var hero: Model.heroState(view, nowMs / 1000)
   readonly property var header: Model.headerInfo(view, formatNumber)
   readonly property var tiles: Model.dnsTiles(view)
@@ -303,7 +303,7 @@ Panel {
   }
 
   onOpenedChanged: {
-    QnetService.setOpen(root, opened)
+    SquelchService.setOpen(root, opened)
     if (opened) {
       resetUi()
       settled = false
@@ -322,7 +322,7 @@ Panel {
     }
   }
 
-  Component.onDestruction: QnetService.setOpen(root, false)
+  Component.onDestruction: SquelchService.setOpen(root, false)
 
   // ------------------------------------------------------------- cursor
   // One cursor: a row of Model.focusRows and an item in it. The keyboard
@@ -517,7 +517,7 @@ Panel {
     setPending({ dns: verb })
     runCli(argv, {}, function(res) {
       if (res.ok) {
-        // `qnet dns pihole` checks with a canary that must come back blocked;
+        // `squelch dns pihole` checks with a canary that must come back blocked;
         // if it did not, say why.
         var unverified = Model.verifyNote(verb, res)
         if (unverified !== "") setDnsNote("warning", strings.t("dns.unverified").arg(unverified))
@@ -569,7 +569,7 @@ Panel {
     var now = Date.now()
     var done = function(patch) {
       return function(res) {
-        if (res.ok) { QnetService.refresh(); return }
+        if (res.ok) { SquelchService.refresh(); return }
         setPending(patch)
         var words = failureText(Model.failure(res))
         if (words !== "") setDnsNote("urgent", words)
@@ -840,7 +840,7 @@ Panel {
     noteTimer.restart()
   }
 
-  // One `qnet watchdog <verb>` (Model.argvWatchdog builds it). When it
+  // One `squelch watchdog <verb>` (Model.argvWatchdog builds it). When it
   // succeeds the watcher is told to read the devices again so the board shows
   // the edit at once; when it fails the board says why, inline. One at a time:
   // while one runs, and for a moment after it succeeded (until the state has
@@ -878,7 +878,7 @@ Panel {
     var started = runCli(argv, o, function(res) {
       wdRunning = Math.max(0, wdRunning - 1)
       if (res.ok) {
-        QnetService.send("devices")
+        SquelchService.send("devices")
         wdSettling = true
         wdSettleTimer.restart()
       } else {
@@ -1255,7 +1255,7 @@ Panel {
 
   // -------------------------------------------------------------- IPC
   ShellIpc {
-    target: "qqq.qnet"
+    target: "qqq.squelch"
     function open(): void { root.open() }
     function close(): void { root.close() }
     function show(): void { root.open() }

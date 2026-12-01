@@ -107,7 +107,7 @@ mod tests {
 
     #[test]
     fn built_packet_verifies_to_zero() {
-        let p = build_echo(0x1234, b"qnet-gateway-pin");
+        let p = build_echo(0x1234, b"squelch-gateway-pin");
         assert_eq!(p[0], 8);
         assert_eq!(&p[6..8], &[0x12, 0x34]);
         assert_eq!(checksum(&p), 0, "a correct checksum sums to zero");

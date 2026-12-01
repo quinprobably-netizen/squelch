@@ -1,4 +1,4 @@
-//! The `qnet watchdog …` verbs: look at the Pi's alerts and devices, acknowledge
+//! The `squelch watchdog …` verbs: look at the Pi's alerts and devices, acknowledge
 //! an alert, and edit the known-device list, the ADS PASS list (`exempt`: the
 //! devices that are exempt from ad blocking; threat blocking stays) and the
 //! exempt-by-default policy (the mode in which every device has ADS PASS
@@ -56,7 +56,7 @@ use crate::state::{WatchdogAlertOut, WatchdogDeviceOut};
 use crate::watchdog::{self, normalize_mac, GatePut, Inventory, ListPut, Qbp};
 use crate::wdstore::{self, clean_label, Store};
 
-pub const USAGE: &str = "usage: qnet watchdog alerts | devices | know-all | ack <id> | ack-all | \
+pub const USAGE: &str = "usage: squelch watchdog alerts | devices | know-all | ack <id> | ack-all | \
 know <mac> [label...] | forget <mac> | label <mac> [label...] | exempt|ads-pass <mac> [label...] | \
 unexempt|ads-block <mac> | exempt-default on|off | block <mac> [label...] | \
 unblock <mac> | block-this | patch <mac> pass|blocked | gate <mac> <secs> | pin set|clear";
@@ -83,13 +83,13 @@ const UNSUPPORTED_GATE: &str = "the Pi's software does not take gates yet";
 
 /// The warning that goes with turning the exempt-by-default mode on.
 const EXEMPT_DEFAULT_NOTE: &str = "every device that is not on the block list now has ADS PASS \
-(threat blocking stays); keep a device's ads blocked with `qnet watchdog block <mac>`";
+(threat blocking stays); keep a device's ads blocked with `squelch watchdog block <mac>`";
 
 /// The note that goes with taking the PIN off.
 const PIN_CLEAR_NOTE: &str = "the PIN is off on the Pi for this boot; a PIN in the Pi's own \
 configuration comes back when the Pi restarts";
 
-/// One `qnet watchdog` verb, validated.
+/// One `squelch watchdog` verb, validated.
 #[derive(Debug, PartialEq, Eq)]
 pub enum WdCmd {
     Alerts,
@@ -293,7 +293,7 @@ pub fn run_with(
         // [`pin_set`].
         WdCmd::PinSet => Err(ActionErr::new(
             "usage",
-            "the PIN is read from stdin: run `qnet watchdog pin set`",
+            "the PIN is read from stdin: run `squelch watchdog pin set`",
         )),
         WdCmd::PinClear => pin_clear(api, store_path),
     }
@@ -1433,7 +1433,7 @@ fn this_computer(host: &HostFiles) -> Result<ThisComputer, ActionErr> {
                 format!(
                     "the interface {interface} that carries the default route has no Ethernet \
                      address (a tunnel or VPN?); block this computer by its own address with \
-                     `qnet watchdog block <mac>`"
+                     `squelch watchdog block <mac>`"
                 ),
             )
         })?;

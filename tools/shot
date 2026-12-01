@@ -2,7 +2,7 @@
 # Renders the whole panel to a PNG, offscreen, from a state fixture:
 #   tools/shot [--scale N] <fixture.json> <out.png> [ui.json]
 # <fixture.json> is a full state (tests/fixtures/healthy.json is one); the fake
-# `qnet watch` says it as its one state line, with its unix times moved so that
+# `squelch watch` says it as its one state line, with its unix times moved so that
 # ages and countdowns read as when the fixture was made. ui.json, optional, says
 # what to do once the panel is up (see tools/harness/Shot.qml):
 #   {"view": "main|dns|wifi|watchdog", "call": [["functionName", arg, ...], ...]}

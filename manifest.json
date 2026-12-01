@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "id": "qqq.qnet",
-  "name": "qnet",
+  "id": "qqq.squelch",
+  "name": "squelch",
   "version": "0.1.0",
   "author": "qqq",
   "license": "MIT",
@@ -13,7 +13,7 @@
     "barWidget": "Panel.qml"
   },
   "barWidget": {
-    "displayName": "qnet",
+    "displayName": "squelch",
     "description": "Wi-Fi, connection state and DNS (Pi-hole)",
     "category": "Network",
     "allowMultiple": false,

@@ -223,7 +223,7 @@ impl Failover {
     }
 
     /// Start in the failed-over state because the device is found running
-    /// different DNS than its saved Pi-hole profile (a crashed qnet).
+    /// different DNS than its saved Pi-hole profile (a crashed squelch).
     pub fn adopt(&mut self, unix_now: u64, reason: &str) {
         self.active = true;
         self.since = unix_now;

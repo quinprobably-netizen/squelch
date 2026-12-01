@@ -2,7 +2,7 @@ import QtQuick
 import Quickshell.Io
 import "../Model.js" as Model
 
-// One `qnet <verb>` run to completion: an argv array (never a shell), an
+// One `squelch <verb>` run to completion: an argv array (never a shell), an
 // optional secret written to its stdin as one line, and a callback with the
 // parsed result ({ ok, error, detail, verifiedVia }, see Model.parseResult).
 // Panel.qml creates one per action and it destroys itself when done.

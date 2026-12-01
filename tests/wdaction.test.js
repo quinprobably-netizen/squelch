@@ -70,7 +70,7 @@ function sandbox(extra) {
     wdPinFocus: false,
     strings: { t: (k) => k },
     failureText: (f) => (f.text === "" ? "" : "failed: " + f.text),
-    QnetService: { send: (c) => log.sent.push(c) },
+    SquelchService: { send: (c) => log.sent.push(c) },
     wdSettleTimer: { restart: () => { log.timers++ } },
     runCli: (argv, opts, cb) => { log.runs.push({ argv: argv, secret: opts.secret, opts: opts, cb: cb }); return true },
     setWdNote: (t) => { ctx.wdNote = t },
@@ -89,7 +89,7 @@ function sandbox(extra) {
 
 const ok = { ok: true }
 const fail = { ok: false, error: "refused", detail: "", code: 1 }
-// a run as `qnet watchdog …` was asked, without the binary and the noun
+// a run as `squelch watchdog …` was asked, without the binary and the noun
 const sayOf = (run) => run.argv.slice(2).join(" ")
 
 test("an action with nothing running starts at once, and its success tells the watcher and starts the settle", () => {

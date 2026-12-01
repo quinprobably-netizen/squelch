@@ -7,7 +7,7 @@ const Model = require("../Model.js")
 
 const NOW_S = 1794122700           // tests/fixtures/*.json were generated at this time
 const NOW_MS = NOW_S * 1000
-const BIN = "/home/user/.local/bin/qnet"
+const BIN = "/home/user/.local/bin/squelch"
 
 function raw(name) {
   return JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", name + ".json"), "utf8"))

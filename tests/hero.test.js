@@ -260,7 +260,7 @@ test("a pending request lights the tile it asked for at once, and the other goes
   assert.equal(Model.tapDns("auto", view("healthy", pend)), null, "a second tap on the pending tile is a no-op")
 })
 
-test("asking for the Pi-hole clears 'bypassed' at once; Automatic chosen through qnet is a choice, not a bypass", () => {
+test("asking for the Pi-hole clears 'bypassed' at once; Automatic chosen through squelch is a choice, not a bypass", () => {
   const pin = Model.withPending(Model.emptyPending(), { dns: "pihole" }, NOW_MS)
   assert.equal(view("ethernet-bypassed", pin).dns.bypassed, false)
   assert.equal(Model.heroState(view("ethernet-bypassed", pin)).kind, "pihole")
@@ -359,7 +359,7 @@ test("no leaks, no lines; the compiled FallbackDNS is never a leak", () => {
 
 // ---- the backend is down -------------------------------------------------
 
-test("with qnet not running the hero and header say so and the graph freezes", () => {
+test("with squelch not running the hero and header say so and the graph freezes", () => {
   const down = Model.effective(state("healthy"), Model.emptyPending(), NOW_MS, NOW_MS, true)
   const h = Model.heroState(down)
   assert.equal(h.kind, "nobackend")

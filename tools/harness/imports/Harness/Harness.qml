@@ -60,7 +60,7 @@ QtObject {
     return node
   }
 
-  // The fixture as the one stdout line `qnet watch` would send, its times
+  // The fixture as the one stdout line `squelch watch` would send, its times
   // moved by (now - fixtureNowS) so ages and countdowns read as when the
   // fixture was made.
   function stateLine() {

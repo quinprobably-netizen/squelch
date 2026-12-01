@@ -84,7 +84,7 @@ pub struct Ctx<'a> {
     pub be: &'a dyn NetBackend,
     pub cfg: &'a Config,
     pub state_dir: PathBuf,
-    /// `$XDG_RUNTIME_DIR/qnet`: the DNS lock and the Wi-Fi throttles.
+    /// `$XDG_RUNTIME_DIR/squelch`: the DNS lock and the Wi-Fi throttles.
     pub runtime_dir: PathBuf,
     /// How long to wait for resolved to reflect a change.
     pub settle: Duration,
@@ -102,7 +102,7 @@ impl<'a> Ctx<'a> {
             be,
             cfg,
             state_dir: util::state_dir(),
-            runtime_dir: util::runtime_qnet_dir(),
+            runtime_dir: util::runtime_squelch_dir(),
             settle: Duration::from_secs(3),
             term: Arc::new(AtomicBool::new(false)),
             now: None,
@@ -139,7 +139,7 @@ impl<'a> Ctx<'a> {
             Ok(Some(l)) => Ok(l),
             Ok(None) => Err(ActionErr::new(
                 "busy",
-                "another qnet operation is changing DNS right now",
+                "another squelch operation is changing DNS right now",
             )),
             Err(e) => Err(ActionErr::new(
                 "io",
@@ -152,7 +152,7 @@ impl<'a> Ctx<'a> {
         self.cfg.pihole.as_ref().map(|p| p.address).ok_or_else(|| {
             ActionErr::new(
                 "unconfigured",
-                "no Pi-hole configured; run `qnet pihole setup <address>`",
+                "no Pi-hole configured; run `squelch pihole setup <address>`",
             )
         })
     }
@@ -168,7 +168,7 @@ impl<'a> Ctx<'a> {
 
 // ---- Undo state and the pinned-network record -----------------------------------
 
-/// `prev-dns/<uuid>.json`: what the profile's DNS settings were before qnet
+/// `prev-dns/<uuid>.json`: what the profile's DNS settings were before squelch
 /// pinned it (for undo), and the gateway of the network it was pinned on (so
 /// the failover only ever trusts the *same* router as a fallback).
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -292,7 +292,7 @@ fn auto_path(dir: &Path) -> PathBuf {
     dir.join("auto-dns.json")
 }
 
-/// Profiles whose Automatic DNS was chosen with `qnet dns auto`.
+/// Profiles whose Automatic DNS was chosen with `squelch dns auto`.
 pub fn auto_choices(dir: &Path) -> HashSet<String> {
     std::fs::read_to_string(auto_path(dir))
         .ok()
@@ -496,7 +496,7 @@ fn confirm_err(profile: &Profile, pihole: Option<IpAddr>, what: &str) -> ActionE
     let mut e = ActionErr::new(
         "confirm",
         format!(
-            "{} has DNS servers set by hand ({}) that qnet did not write; {what} would replace them",
+            "{} has DNS servers set by hand ({}) that squelch did not write; {what} would replace them",
             profile.id,
             servers.join(", ")
         ),
@@ -535,7 +535,7 @@ fn record_trust(ctx: &Ctx<'_>, a: &Active) {
     let _ = record_link_trust(&ctx.state_dir, &a.uuid, gw, mac);
 }
 
-/// `qnet dns pihole`: pin the active connection's saved profile to the
+/// `squelch dns pihole`: pin the active connection's saved profile to the
 /// Pi-hole and apply it. Success means the canary came back blocked through
 /// the system resolver, and only then is `verifiedVia` reported.
 pub fn dns_pihole(ctx: &Ctx<'_>, force: bool) -> ActionResult {
@@ -611,7 +611,7 @@ fn dns_pihole_locked(ctx: &Ctx<'_>, force: bool) -> ActionResult {
     Ok(with_verification(base, v, true))
 }
 
-/// `qnet dns auto`: back to automatic DNS on the active profile.
+/// `squelch dns auto`: back to automatic DNS on the active profile.
 pub fn dns_auto(ctx: &Ctx<'_>, force: bool) -> ActionResult {
     let _lock = ctx.lock_dns()?;
     let pihole = ctx.cfg.pihole.as_ref().map(|p| p.address);
@@ -732,7 +732,7 @@ fn verify_current_link(ctx: &Ctx<'_>) -> Verified {
     }
 }
 
-/// `qnet dns pin <uuid>`: apply the Pi-hole settings to a saved profile.
+/// `squelch dns pin <uuid>`: apply the Pi-hole settings to a saved profile.
 /// An inactive profile is only written; the active one is pinned like
 /// `dns pihole`.
 pub fn dns_pin(ctx: &Ctx<'_>, uuid: &str, force: bool) -> ActionResult {
@@ -762,7 +762,7 @@ pub fn dns_pin(ctx: &Ctx<'_>, uuid: &str, force: bool) -> ActionResult {
     ))
 }
 
-/// `qnet dns pin <uuid> [<uuid>...]`. One uuid behaves exactly like
+/// `squelch dns pin <uuid> [<uuid>...]`. One uuid behaves exactly like
 /// `dns_pin`. Several are pinned independently (one refusing does not stop
 /// the others) and reported together, with one closing query.
 pub fn dns_pin_many(ctx: &Ctx<'_>, uuids: &[String], force: bool) -> ActionResult {
@@ -1005,7 +1005,7 @@ fn stamp_path(ctx: &Ctx<'_>, name: &str) -> PathBuf {
 }
 
 /// When a guarded operation last happened (unix seconds), from a small file
-/// shared by every qnet process.
+/// shared by every squelch process.
 fn read_stamp(path: &Path) -> Option<f64> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
     v.get("at")?.as_f64().filter(|t| t.is_finite())
@@ -1028,9 +1028,9 @@ fn too_soon(wait_s: f64) -> ActionErr {
     e
 }
 
-/// `qnet wifi scan [--if-stale <secs>]`.
+/// `squelch wifi scan [--if-stale <secs>]`.
 ///
-/// A scan is refused as `too-soon` unless both NM's `LastScan` and qnet's own
+/// A scan is refused as `too-soon` unless both NM's `LastScan` and squelch's own
 /// last request are at least 15 s old. With `if_stale`, nothing at all is done
 /// (`skipped`) while either is younger than that many seconds; the 15 s rule
 /// still applies on top.
@@ -1124,7 +1124,7 @@ pub fn private_temp_dir(base: &Path) -> std::io::Result<PathBuf> {
         let mut r = [0u8; 8];
         util::urandom(&mut r)?;
         let name: String = r.iter().map(|b| format!("{b:02x}")).collect();
-        let dir = base.join(format!("qnet-portal-{name}"));
+        let dir = base.join(format!("squelch-portal-{name}"));
         match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -1213,9 +1213,9 @@ mod tests {
     fn portal_args_are_plain_argv() {
         let a = portal_args(
             "http://x.test/a b;rm",
-            Path::new("/run/user/1000/qnet-portal-ab"),
+            Path::new("/run/user/1000/squelch-portal-ab"),
         );
-        assert_eq!(a[0], "--user-data-dir=/run/user/1000/qnet-portal-ab");
+        assert_eq!(a[0], "--user-data-dir=/run/user/1000/squelch-portal-ab");
         assert!(
             a.contains(&"--incognito".to_string()),
             "a normal incognito window"
@@ -1956,7 +1956,7 @@ mod tests {
     }
 
     #[test]
-    fn scan_also_throttles_on_qnets_own_last_request_even_if_nm_says_old() {
+    fn scan_also_throttles_on_squelchs_own_last_request_even_if_nm_says_old() {
         let dir = tempfile::tempdir().unwrap();
         let be = FakeNet::live_machine();
         let cfg = fake_cfg();
@@ -2179,7 +2179,7 @@ mod tests {
             assert_eq!(e.code, "busy", "{e:?}");
             assert_eq!(
                 e.to_json(),
-                json!({"ok": false, "error": "busy", "detail": "another qnet operation is changing DNS right now"})
+                json!({"ok": false, "error": "busy", "detail": "another squelch operation is changing DNS right now"})
             );
         }
         assert_eq!(be.writes(), before, "a busy verb touches nothing");

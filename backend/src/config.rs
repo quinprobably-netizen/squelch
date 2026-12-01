@@ -1,4 +1,4 @@
-//! `~/.config/qnet/config.toml` and the Pi-hole app password in the keyring.
+//! `~/.config/squelch/config.toml` and the Pi-hole app password in the keyring.
 
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
@@ -212,11 +212,11 @@ impl std::fmt::Display for SecretError {
 const SECRET_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Dev-only: read the web password from the file named by
-/// `QNET_DEV_PIHOLE_PASSWORD_FILE`. Compiled into debug builds only, so the
+/// `SQUELCH_DEV_PIHOLE_PASSWORD_FILE`. Compiled into debug builds only, so the
 /// installed (release) binary cannot be pointed at a plaintext password.
 #[cfg(debug_assertions)]
 fn dev_password() -> Option<String> {
-    let p = std::env::var_os("QNET_DEV_PIHOLE_PASSWORD_FILE")?;
+    let p = std::env::var_os("SQUELCH_DEV_PIHOLE_PASSWORD_FILE")?;
     let t = std::fs::read_to_string(p).ok()?;
     Some(t.trim_end_matches(['\n', '\r']).to_string())
 }
@@ -227,15 +227,38 @@ fn dev_password() -> Option<String> {
 }
 
 /// The Pi-hole app password from the Secret Service. The secret comes back
-/// on stdout; it is never passed on a command line.
+/// on stdout; it is never passed on a command line. One stored by qnet (this
+/// project's old name) is moved to the squelch entry the first time it is
+/// read: stored under the new name, then cleared under the old one.
 pub fn lookup_password(address: IpAddr) -> Result<Zeroizing<String>, SecretError> {
     if let Some(p) = dev_password() {
         return Ok(Zeroizing::new(p));
     }
     let addr = address.to_string();
+    match lookup_secret("squelch", &addr) {
+        Err(SecretError::Missing(m)) => {
+            let Ok(old) = lookup_secret(crate::util::LEGACY_NAME, &addr) else {
+                return Err(SecretError::Missing(m));
+            };
+            if store_password(address, &old).is_ok() {
+                let _ = crate::proc::run(
+                    "secret-tool",
+                    &["clear", "service", crate::util::LEGACY_NAME, "pihole", &addr],
+                    None,
+                    SECRET_TIMEOUT,
+                    4096,
+                );
+            }
+            Ok(old)
+        }
+        other => other,
+    }
+}
+
+fn lookup_secret(service: &str, addr: &str) -> Result<Zeroizing<String>, SecretError> {
     let out = crate::proc::run(
         "secret-tool",
-        &["lookup", "service", "qnet", "pihole", &addr],
+        &["lookup", "service", service, "pihole", addr],
         None,
         SECRET_TIMEOUT,
         4096,
@@ -257,11 +280,11 @@ pub fn lookup_password(address: IpAddr) -> Result<Zeroizing<String>, SecretError
 /// Store the app password; the secret is written to `secret-tool` on stdin.
 pub fn store_password(address: IpAddr, secret: &str) -> Result<(), SecretError> {
     let addr = address.to_string();
-    let label = format!("qnet Pi-hole {addr}");
+    let label = format!("squelch Pi-hole {addr}");
     let out = crate::proc::run(
         "secret-tool",
         &[
-            "store", "--label", &label, "service", "qnet", "pihole", &addr,
+            "store", "--label", &label, "service", "squelch", "pihole", &addr,
         ],
         Some(secret.as_bytes()),
         SECRET_TIMEOUT,
@@ -346,7 +369,7 @@ mod tests {
     #[test]
     fn save_roundtrip_preserves_other_keys() {
         let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("qnet").join("config.toml");
+        let p = dir.path().join("squelch").join("config.toml");
         let fp = util::parse_fingerprint(FP).unwrap();
         save_pihole(&p, "192.168.1.153".parse().unwrap(), &fp, None).unwrap();
         let c = load(&p).unwrap();

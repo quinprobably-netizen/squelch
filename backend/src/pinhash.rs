@@ -1,6 +1,6 @@
 //! The panel PIN's hash, in the one line the Pi reads: `$pbkdf2-sha256$i=10000$<salt as 32 hex
 //! digits>$<hash as 64 hex digits>`, PBKDF2-HMAC-SHA256 with 10,000 rounds, a random 16-byte salt
-//! and the four digits as the password. qnet makes the line (the Pi never sees the digits) and
+//! and the four digits as the password. squelch makes the line (the Pi never sees the digits) and
 //! pushes it with `PUT /api/qbp/panel`; the Pi's own `PasswordHash::parse` takes it back.
 //!
 //! The digits live in a [`Zeroizing`] buffer from the moment they are read until they are hashed,

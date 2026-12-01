@@ -13,7 +13,7 @@ const ROOT = path.join(__dirname, "..")
 const catalog = JSON.parse(fs.readFileSync(path.join(ROOT, "i18n", "en.json"), "utf8"))
 
 function sources() {
-  const out = ["Panel.qml", "QnetService.qml", "Model.js"]
+  const out = ["Panel.qml", "SquelchService.qml", "Model.js"]
   for (const f of fs.readdirSync(path.join(ROOT, "components"))) if (f.endsWith(".qml")) out.push("components/" + f)
   const lib = path.join(ROOT, "lib")
   if (fs.existsSync(lib)) for (const f of fs.readdirSync(lib)) if (f.endsWith(".js")) out.push("lib/" + f)

@@ -12,7 +12,7 @@ import qs.Commons
 //  - Saved profiles that are not in use and would bypass it when they are:
 //    one line each, "Wired connection 1 · uses router DNS (automatic)", each
 //    with its own Pin, and Pin all under them when there are two or more
-//    (one `qnet dns pin u1 u2`).
+//    (one `squelch dns pin u1 u2`).
 // resolved's compiled-in FallbackDNS is not a leak while links have servers.
 Column {
   id: list

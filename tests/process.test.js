@@ -6,7 +6,7 @@ const { Model, view, BIN } = require("./helpers.js")
 const AP = "/org/freedesktop/NetworkManager/AccessPoint/12"
 const UUID = "4a0f7e58-2d3c-4b8e-9c61-0d5a1f7e9b21"
 
-test("every action is an argv array under the absolute qnet path", () => {
+test("every action is an argv array under the absolute squelch path", () => {
   assert.deepEqual(Model.argvDns(BIN, "pihole", false), [BIN, "dns", "pihole"])
   assert.deepEqual(Model.argvDns(BIN, "auto", true), [BIN, "dns", "auto", "--force"])
   assert.deepEqual(Model.argvPin(BIN, UUID), [BIN, "dns", "pin", UUID])
@@ -25,7 +25,7 @@ test("every action is an argv array under the absolute qnet path", () => {
 
 test("input that does not validate yields no command at all", () => {
   assert.equal(Model.argvDns(BIN, "dhcp", false), null)
-  assert.equal(Model.argvDns("qnet", "pihole", false), null, "a relative binary is refused")
+  assert.equal(Model.argvDns("squelch", "pihole", false), null, "a relative binary is refused")
   assert.equal(Model.argvDns("", "pihole", false), null)
   assert.equal(Model.argvPin(BIN, "not-a-uuid"), null)
   assert.equal(Model.argvPin(BIN, UUID + "; reboot"), null)
@@ -61,7 +61,7 @@ test("setup is launched with no address: it asks the user to type it", () => {
     ["omarchy-launch-floating-terminal-with-presentation", BIN, "pihole", "setup"])
   assert.deepEqual(Model.argvTerminal("setup", BIN, "192.168.1.153"),
     ["omarchy-launch-floating-terminal-with-presentation", BIN, "pihole", "setup"], "a detected address is never passed on")
-  assert.equal(Model.argvTerminal("setup", "/home/a b/.local/bin/qnet")[1], "qnet", "a path with a space is not handed to the launcher's bash")
+  assert.equal(Model.argvTerminal("setup", "/home/a b/.local/bin/squelch")[1], "squelch", "a path with a space is not handed to the launcher's bash")
   assert.equal(Model.DEFAULT_PIHOLE_ADDR, undefined, "there is no built-in address to fall back on")
 })
 
@@ -138,7 +138,7 @@ test("scan: forced, or only when stale", () => {
   assert.deepEqual(Model.argvScan(BIN, 0), [BIN, "wifi", "scan", "--if-stale", "0"])
   assert.equal(Model.argvScan(BIN, -1), null)
   assert.equal(Model.argvScan(BIN, "60; reboot"), null)
-  assert.equal(Model.argvScan("qnet", 60), null)
+  assert.equal(Model.argvScan("squelch", 60), null)
   assert.equal(Model.SCAN_IF_STALE_S, 60)
 })
 

@@ -2,7 +2,7 @@ import QtQuick
 import Harness
 
 // Stub of Quickshell.Io.Process. Nothing is ever run.
-//   [<bin>, "watch"]  the fake `qnet watch`: starts, then says the fixture
+//   [<bin>, "watch"]  the fake `squelch watch`: starts, then says the fixture
 //                     (Harness.stateLine()) as one line on stdout and stays up
 //   any other command an action: logged, then ok at once with {"ok":true}
 // The start comes a turn after `running` is set, as a real child's does.
@@ -18,7 +18,7 @@ QtObject {
   signal started()
   signal exited(int exitCode, int exitStatus)
 
-  // What QnetService sends the watcher ("open", "closed", "refresh") has no
+  // What SquelchService sends the watcher ("open", "closed", "refresh") has no
   // effect here.
   function write(data) { }
   function signal(sig) { }

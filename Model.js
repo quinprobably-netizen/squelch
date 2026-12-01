@@ -1,4 +1,4 @@
-// qnet (qqq.qnet): everything the panel decides, as pure functions. No QML
+// squelch (qqq.squelch): everything the panel decides, as pure functions. No QML
 // types and no imports, so node loads it (tests/*.test.js) and QML imports
 // it as a library. Panel.qml and components/ only draw what these return.
 //
@@ -442,7 +442,7 @@ function normalizeState(raw) {
   }
 }
 
-// One stdout line of `qnet watch`. lastSeq is the newest seq applied by this
+// One stdout line of `squelch watch`. lastSeq is the newest seq applied by this
 // child process (-1 for a fresh one).
 //   { kind: "state", state, seq }  a snapshot newer than lastSeq
 //   { kind: "stale" }              a snapshot that is not newer: ignored
@@ -569,7 +569,7 @@ function effective(state, pending, appliedMs, nowMs, down) {
   if (p.dns === "pihole" || p.dns === "auto") mode = p.dns
   if (mode !== state.dns.mode) {
     // Asked for the Pi-hole: pinned, so nothing bypasses it. Asked for
-    // Automatic through qnet: a choice, not a bypass.
+    // Automatic through squelch: a choice, not a bypass.
     v.dns = Object.assign({}, state.dns, { mode: mode, modeSource: "profile", bypassed: false })
     v.dns.failover = Object.assign({}, state.dns.failover, { active: false })
   }
@@ -727,7 +727,7 @@ function extraResolver(v) {
 //   custom       dim      someone else's DNS servers
 //   checking     dim      the first probe has not come back
 //   offline      dim      no link
-//   nobackend    urgent   `qnet watch` is not running
+//   nobackend    urgent   `squelch watch` is not running
 //
 // setup: no Pi-hole is configured, so the hero offers to set one up
 // (`detected` is a candidate on the LAN, shown as such, never used).
@@ -1293,11 +1293,11 @@ function chainModel(v, nowS) {
 
 // What bypasses the Pi-hole, as at most two lines:
 //   bypass    urgent: this link's queries can skip it (dns.bypassed). Pin
-//             applies the Pi-hole to the link in use (`qnet dns pihole`).
+//             applies the Pi-hole to the link in use (`squelch dns pihole`).
 //             `where` and `details` say how (the active link's leaks).
 //   profiles  warning: saved profiles that are not in use and would bypass
 //             it when they are. One line however many; Pin all pins them in
-//             one `qnet dns pin u1 u2`. lines are for the tooltip.
+//             one `squelch dns pin u1 u2`. lines are for the tooltip.
 // pending.pinUuid (space-separated) hides the profiles just pinned.
 function leakGroups(v, pending) {
   var pinned = {}
@@ -1705,7 +1705,7 @@ function argvDns(bin, verb, force) {
   return a
 }
 
-// `qnet dns pin <uuid> [<uuid>...]`: one uuid or a list, each validated.
+// `squelch dns pin <uuid> [<uuid>...]`: one uuid or a list, each validated.
 function argvPin(bin, uuids) {
   var list = Array.isArray(uuids) ? uuids : [uuids]
   if (!okBin(bin) || list.length === 0 || list.length > MAX_LEAKS) return null
@@ -1733,7 +1733,7 @@ function argvForget(bin, uuid) {
   return [bin, "wifi", "forget", String(uuid)]
 }
 
-// `qnet wifi scan`, or with ifStaleS `qnet wifi scan --if-stale <s>`: the
+// `squelch wifi scan`, or with ifStaleS `squelch wifi scan --if-stale <s>`: the
 // backend scans only when the last scan is older than that (entering the
 // Wi-Fi view); the scan button forces one (it is throttled there).
 function argvScan(bin, ifStaleS) {
@@ -1761,7 +1761,7 @@ function argvTerminal(kind, bin) {
   var plain = /^[A-Za-z0-9_.\/:@%+=,\-]+$/
   var cmd
   if (kind === "nmtui") cmd = ["nmtui"]
-  else if (kind === "setup") cmd = [okBin(bin) && plain.test(bin) ? bin : "qnet", "pihole", "setup"]
+  else if (kind === "setup") cmd = [okBin(bin) && plain.test(bin) ? bin : "squelch", "pihole", "setup"]
   else return null
   for (var i = 0; i < cmd.length; i++) if (!plain.test(cmd[i])) return null
   return ["omarchy-launch-floating-terminal-with-presentation"].concat(cmd)
@@ -1777,7 +1777,7 @@ function argvCopy(text) {
   return IP_RE.test(t) ? ["wl-copy", "--", t] : null
 }
 
-// `qnet watchdog <verb> ...` for the patch bay, or null for anything that does
+// `squelch watchdog <verb> ...` for the patch bay, or null for anything that does
 // not validate. args is a list:
 //   patch <mac> pass|blocked      gate <mac> <0|300|1800|3600>
 //   label <mac> [text]            (text cleaned and cut to 24; none left = clear)
@@ -1827,7 +1827,7 @@ function argvWatchdog(bin, verb, args) {
 
 // The last JSON object line of an action's stdout, as
 // { ok, error, detail, verifiedVia, blocked, verifyError }. Anything
-// unreadable is a failure with error "noanswer". `qnet dns pihole` reports
+// unreadable is a failure with error "noanswer". `squelch dns pihole` reports
 // verifiedVia only when its canary came back blocked (blocked: true), else
 // verifyError.
 function parseResult(text, exitCode) {
@@ -1871,7 +1871,7 @@ function failure(result) {
   return { code: "generic", text: clean(e, 60), retryInS: 0 }
 }
 
-// After `qnet dns pihole` succeeded: "" when its canary came back blocked,
+// After `squelch dns pihole` succeeded: "" when its canary came back blocked,
 // else the reason it did not (verifyError), to show as a warning. Nothing for
 // other verbs, or when the backend says neither.
 function verifyNote(verb, result) {
@@ -2469,7 +2469,7 @@ function watchdogRows(v, ctx) {
 function navInit() { return { view: "main", returnCursor: null } }
 
 // Open a drill-down (dns, wifi or watchdog). effects says what entering it
-// does: the Wi-Fi view runs `qnet wifi scan --if-stale 60` (never on opening
+// does: the Wi-Fi view runs `squelch wifi scan --if-stale 60` (never on opening
 // the panel itself); the others run nothing.
 function navOpen(nav, name, cursor) {
   if ((name !== "dns" && name !== "wifi" && name !== "watchdog") || nav.view === name) return { nav: nav, effects: [] }

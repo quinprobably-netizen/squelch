@@ -1,4 +1,4 @@
-//! `qnet watch`: the long-lived process behind the panel.
+//! `squelch watch`: the long-lived process behind the panel.
 //!
 //! Threads (all feeding one event channel; see `threads.rs`):
 //!   * stdin reader   - `open` / `closed` / `refresh` / `devices`;
@@ -127,11 +127,11 @@ pub struct Watch {
     resolved_check_due_ms: u64,
     resolved_check: Option<ResolvedCheck>,
     event_tx: Option<Sender<Event>>,
-    /// Profiles whose Automatic DNS was chosen with `qnet dns auto`.
+    /// Profiles whose Automatic DNS was chosen with `squelch dns auto`.
     auto_set: HashSet<String>,
     api_check: ApiCheck,
     mac_lookup: MacLookup,
-    /// `$XDG_RUNTIME_DIR/qnet`: the DNS lock.
+    /// `$XDG_RUNTIME_DIR/squelch`: the DNS lock.
     runtime_dir: PathBuf,
     /// ICMP round trip to the gateway and when it was taken (unix s).
     gateway_ms: Option<(f64, f64)>,
@@ -205,7 +205,7 @@ impl Watch {
             mac_lookup: Arc::new(neigh::mac_of),
             #[cfg(test)]
             mac_lookup: Arc::new(|_, _| None),
-            runtime_dir: util::runtime_qnet_dir(),
+            runtime_dir: util::runtime_squelch_dir(),
             gateway_ms: None,
             ledger: Ledger::default(),
             ledger_saved_ms: 0,
@@ -347,7 +347,7 @@ impl Watch {
             }
             Err(e) => self.profile_error = format!("NetworkManager: {}", e.detail()),
         }
-        // `qnet dns auto` writes its note before it touches the profile, so
+        // `squelch dns auto` writes its note before it touches the profile, so
         // by the time the change is seen the note is there.
         self.auto_set = actions::auto_choices(&self.state_dir);
     }
@@ -495,7 +495,7 @@ impl Watch {
         self.touch();
     }
 
-    /// A previous qnet may have died while failed over. If the device runs
+    /// A previous squelch may have died while failed over. If the device runs
     /// different DNS than its saved Pi-hole profile, treat that as an active
     /// failover so recovery puts it right.
     fn adopt_stranded_failover(&mut self) {
@@ -900,7 +900,7 @@ impl Watch {
     fn engage(&mut self, now_ms: u64) {
         // One DNS change at a time, across processes.
         let Ok(Some(_lock)) = util::try_lock(&self.runtime_dir.join("dns.lock")) else {
-            self.op_error = "failover: another qnet operation is changing DNS".into();
+            self.op_error = "failover: another squelch operation is changing DNS".into();
             self.fo.engage_failed(now_ms);
             return;
         };
@@ -956,7 +956,7 @@ impl Watch {
 
     fn recover(&mut self, now_ms: u64) {
         let Ok(Some(_lock)) = util::try_lock(&self.runtime_dir.join("dns.lock")) else {
-            self.op_error = "failover recovery: another qnet operation is changing DNS".into();
+            self.op_error = "failover recovery: another squelch operation is changing DNS".into();
             self.fo.recover_failed(now_ms);
             return;
         };
@@ -1194,7 +1194,7 @@ pub fn write_line(out: &mut impl Write, line: &Line) -> bool {
 }
 
 /// Ask the kernel to send SIGTERM when the parent process goes away, so an
-/// orphaned `qnet watch` shuts itself down (cleanly, via the signal path).
+/// orphaned `squelch watch` shuts itself down (cleanly, via the signal path).
 /// Returns false when the parent is already gone.
 fn die_with_parent() -> bool {
     // SAFETY: getppid/prctl take no pointers; PR_SET_PDEATHSIG only sets a
@@ -1305,7 +1305,7 @@ pub fn run_watch(be: Box<dyn NetBackend>) -> i32 {
     0
 }
 
-/// One state snapshot with a synchronous probe, for `qnet state`.
+/// One state snapshot with a synchronous probe, for `squelch state`.
 pub fn state_once(be: Box<dyn NetBackend>) -> State {
     let mut w = Watch::new(be, util::config_path());
     w.startup(0);
@@ -2815,10 +2815,10 @@ mod tests {
         r.fail3();
         assert!(
             r.runtime_calls().is_empty(),
-            "another qnet is changing DNS: no engage"
+            "another squelch is changing DNS: no engage"
         );
         assert!(!r.w.failover_active());
-        assert!(r.w.state(false).error.contains("another qnet operation"));
+        assert!(r.w.state(false).error.contains("another squelch operation"));
         drop(held);
         // The retry comes after the cooldown, and now it goes through.
         r.probe(false, Some(true));

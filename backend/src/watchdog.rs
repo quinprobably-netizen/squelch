@@ -1398,12 +1398,12 @@ impl Poller {
     }
 
     /// The Pi has no watchdog: forget what it said, and keep the verdict in
-    /// the store so a closed qnet does not ask again after a restart.
+    /// the store so a closed squelch does not ask again after a restart.
     fn mark_absent(&mut self, api: &Pihole, store_path: &Path, now: u64) {
         self.presence = Presence::Absent;
         self.absent_logins = api.logins();
         if let Some(key) = self.verdict_key.clone() {
-            // Best effort: without it a closed qnet asks once per start.
+            // Best effort: without it a closed squelch asks once per start.
             let _ = wdstore::update(store_path, |s| s.absent_for = Some(key));
             self.verdict_stale = true;
         }
@@ -1581,7 +1581,7 @@ impl Poller {
     }
 
     /// A watchdog was seen: the store must not say "absent" for this Pi-hole
-    /// any more (a closed qnet would never poll it). Tried again on every
+    /// any more (a closed squelch would never poll it). Tried again on every
     /// cycle until the store took it.
     fn clear_verdict(&mut self, store_path: &Path) {
         if self.verdict_stale && self.verdict_key.is_some() {

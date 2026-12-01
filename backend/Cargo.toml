@@ -1,8 +1,8 @@
 [package]
-name = "qnet"
+name = "squelch"
 version = "0.1.0"
 edition = "2021"
-description = "Backend for the qqq.qnet Omarchy shell plugin: Wi-Fi panel and Pi-hole DNS truth"
+description = "Backend for the qqq.squelch Omarchy shell plugin: Wi-Fi panel and Pi-hole DNS truth"
 license = "MIT"
 
 [dependencies]

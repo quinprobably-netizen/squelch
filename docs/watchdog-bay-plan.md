@@ -1,4 +1,4 @@
-# qnet: the watchdog tab as a patch bay (plan)
+# squelch: the watchdog tab as a patch bay (plan)
 
 Date: 2026-11-17. Branch `watchdog-bay`, built in its own git worktree.
 Binding reference: the approved mockup (watchdog round 2: its `index.html`,
@@ -25,8 +25,8 @@ Rules for every task: logic in Rust where it can be; QML is the host layer and
 stays a thin view; `Model.js` keeps only view logic (navigation, cursor,
 paging, held order, argv building), tested with `node --test tests/`. Public
 repo: 192.0.2.x, 02:00:00:… MACs, example names only. Never read
-`~/.config/qnet/`, the keyring, `~/.local/state/qnet/`; never contact the Pi or
-the network; never write into `~/.config/omarchy/plugins/qqq.qnet`; never run
+`~/.config/squelch/`, the keyring, `~/.local/state/squelch/`; never contact the Pi or
+the network; never write into `~/.config/omarchy/plugins/qqq.squelch`; never run
 `install.sh` or restart the shell; no synthetic input. No new dependencies.
 `export CARGO_TARGET_DIR=<this worktree>/backend/target`, run cargo from
 `backend/`.
@@ -52,21 +52,21 @@ tests/`; for QML tasks, offscreen shots (`tools/shot`).
 ### T1 Backend verbs (Rust)
 Files: `backend/src/wdcli.rs`, `main.rs`, `watchdog.rs`, `fakeqbp.rs`,
 `watch.rs`, `threads.rs`, `SPEC.md`, `README.md`.
-- `qnet watchdog gate <mac> <secs>`: `secs` 0..=3600 (0 shuts); `PUT
+- `squelch watchdog gate <mac> <secs>`: `secs` 0..=3600 (0 shuts); `PUT
   devices/gate`. Result `{"ok":true,"mac","gateLeftSecs":n|null}`. Errors
   `invalid`, `absent`, `unsupported` (404 on the route: "the Pi's software does
   not take gates yet"), and the Pi's refusals (fixed/always devices) as
   `refused` with its message.
-- `qnet watchdog patch <mac> pass|blocked`: the panel's one verb for a cord.
+- `squelch watchdog patch <mac> pass|blocked`: the panel's one verb for a cord.
   Mode off: `pass` = `exempt`, `blocked` = `unexempt` (not-found is fine: it is
   already blocked → ok). Mode on: `blocked` = `block`, `pass` = `unblock`
   (not-found → ok). Then, if the device's gate is open, shut it (`gate 0`).
   Result: the underlying verb's result plus `"patch"`, `"gateShut"?:bool`.
-- `qnet watchdog label <mac> [label...]`: sets this PC's label on every list
+- `squelch watchdog label <mac> [label...]`: sets this PC's label on every list
   that holds the device (known, ADS PASS, block); no label clears it; a device
   on none of them goes on the known list as `know` does. Pushes the labels.
   Result `{"ok":true,"mac","label"?,"labelsPushed",…}`.
-- `qnet watchdog ack-all`: `GET alerts`, `PUT alerts/acked` with every unacked
+- `squelch watchdog ack-all`: `GET alerts`, `PUT alerts/acked` with every unacked
   key, record the keys in the store as `ack` does. Result
   `{"ok":true,"acked":n,"saved":bool}`.
 - Watcher stdin command `devices`: like `refresh`, and the next poll re-reads
@@ -125,7 +125,7 @@ ALERTS, ARP: 8 devices with a threat on ·40 and a new ·216, a gate on ·23 wit
 Printer fixed pass; n30: all 30 with two offline; arp: rest + the ARP spoof;
 calm: no alerts, ·216 known, no gate; mode: exemptDefault on with PC, laptop
 and tablet on the block list) and compares them with
-`tests/fixtures/watchdog-*.json`; `QNET_UPDATE_FIXTURES=1 cargo test` writes
+`tests/fixtures/watchdog-*.json`; `SQUELCH_UPDATE_FIXTURES=1 cargo test` writes
 them. Acceptance: SPEC "State JSON" documents every field; the existing state
 tests still pass; a quiet poll is still a heartbeat (`gateUntil` is stable).
 
@@ -170,7 +170,7 @@ offscreen (`QT_QPA_PLATFORM=offscreen`, software, 1x, `/usr/bin/qml6`), card
 520 px wide (488 content), with the Omarchy Amethyst colours of the mockup
 (fg `#dad6ec`, accent `#a08dff`, urgent `#f06a8a`, card `#151326`) and the
 JetBrainsMono Nerd Font at the real `Style.font` sizes (10/11/12/13/14/16).
-The fake `qnet watch` (the Process stub) emits the fixture as one state line;
+The fake `squelch watch` (the Process stub) emits the fixture as one state line;
 the harness shifts every unix time in it by `now − 1794122700` so gates and
 ages read as in the fixture. `ui.json` says what to do after load, through the
 panel's own functions: `{"view":"dns|wifi|watchdog", "call": [["fnName", args…]…]}`.
@@ -200,7 +200,7 @@ upstream node), `after-wifi.png`, compared by eye with the stills.
 Files: `components/WatchdogView.qml`, new `components/CallQueue.qml`,
 `components/DeviceTicket.qml`, `components/AlertTicket.qml`,
 `components/PinFooter.qml`, `Panel.qml` (actions through `runCli` with
-`Model.argvWatchdog`, then `QnetService.send("devices")`; inline notes for
+`Model.argvWatchdog`, then `SquelchService.send("devices")`; inline notes for
 failures; the cursor rows), `i18n/en.json`, `README.md` (the tab, key 3, IPC).
 Queue head with count and Dismiss all; calls newest first (LAN for no jack);
 device ticket (line, word, label field 24 chars committed on Enter/blur,
@@ -222,7 +222,7 @@ One Opus whole-branch review, then one fix wave for Critical/Important.
 
 ## Amendment (after T4): the width
 
-The real `KeyboardPanel` makes qnet's card `Style.space(488)` wide, and its
+The real `KeyboardPanel` makes squelch's card `Style.space(488)` wide, and its
 padding (14) and border leave a content column of 456, not the 488 the mockup
 assumed ("520 px card, 488 px content, as Panel.qml" was a misreading). The
 board needs 70 + 418 = 488. Decision: while the watchdog view is up the card is

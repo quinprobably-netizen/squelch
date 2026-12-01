@@ -95,7 +95,7 @@ pub struct Inputs<'a> {
     pub api_state: Option<ApiLiveness>,
     /// systemd-resolved has dropped the Pi-hole to a lower feature level.
     pub resolved_downgrade: Option<&'a str>,
-    /// `qnet dns auto` recorded Automatic as the choice for the primary profile.
+    /// `squelch dns auto` recorded Automatic as the choice for the primary profile.
     pub auto_deliberate: bool,
     /// The link a runtime failover is on, and the fallback it uses.
     pub engaged_iface: Option<&'a str>,
@@ -214,7 +214,7 @@ pub struct TodayOut {
     pub total: u64,
     pub blocked: u64,
     pub percent: f64,
-    /// Queries qnet's own probes sent, already taken out of the numbers.
+    /// Queries squelch's own probes sent, already taken out of the numbers.
     pub self_queries: u64,
 }
 
@@ -1695,7 +1695,7 @@ mod tests {
     #[test]
     fn the_watchdog_fixtures_are_what_the_state_says_for_the_bays_sample_data() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures");
-        let update = std::env::var_os("QNET_UPDATE_FIXTURES").is_some();
+        let update = std::env::var_os("SQUELCH_UPDATE_FIXTURES").is_some();
         let mut stale = Vec::new();
         for (name, report) in crate::bayfix::reports() {
             let st = build_at(&golden_inputs(report), NOW_S);
@@ -1711,7 +1711,7 @@ mod tests {
         assert!(
             stale.is_empty(),
             "tests/fixtures/watchdog-{stale:?}.json differ from the state: \
-             QNET_UPDATE_FIXTURES=1 cargo test rewrites them"
+             SQUELCH_UPDATE_FIXTURES=1 cargo test rewrites them"
         );
     }
 
@@ -2103,7 +2103,7 @@ mod tests {
         assert_eq!(st.dns.mode, "pihole");
         assert!(st.dns.bypassed, "Pin has something to fix");
 
-        // Automatic that `qnet dns auto` recorded is the user's choice; any other
+        // Automatic that `squelch dns auto` recorded is the user's choice; any other
         // Automatic (a cable that came up on its own) is a bypass.
         let mut f = fixture();
         f.profiles[0].dns = fx::dns_auto();

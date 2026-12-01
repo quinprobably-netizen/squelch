@@ -130,7 +130,7 @@ pub fn detect_mode(
 /// * mode Pi-hole, but other servers are in use alongside it, or the
 ///   profile is not pinned (so DHCP or router advertisements may add some);
 /// * mode custom: the Pi-hole is not among the servers at all;
-/// * mode Auto, unless `qnet dns auto` recorded that choice for this very
+/// * mode Auto, unless `squelch dns auto` recorded that choice for this very
 ///   profile (`auto_deliberate`): an Ethernet cable that came up with
 ///   automatic DNS is a bypass nobody asked for.
 ///
@@ -154,7 +154,7 @@ pub fn is_bypassed(
 }
 
 /// True when the profile carries manual servers other than the Pi-hole,
-/// i.e. something qnet would overwrite and did not write itself.
+/// i.e. something squelch would overwrite and did not write itself.
 pub fn manual_override(dns: &DnsSettings, pihole: IpAddr) -> bool {
     dns.manual_servers().iter().any(|s| *s != pihole)
 }
@@ -247,7 +247,7 @@ pub struct LeakInput<'a> {
     pub gateways: &'a [IpAddr],
     pub mode: Mode,
     pub primary_iface: Option<&'a str>,
-    /// The primary profile's Automatic DNS was chosen with `qnet dns auto`.
+    /// The primary profile's Automatic DNS was chosen with `squelch dns auto`.
     pub auto_deliberate: bool,
     /// The link a runtime failover was applied to; its servers are the
     /// fallback on purpose.
@@ -1016,7 +1016,7 @@ mod tests {
             false
         ));
         // Deliberate Automatic, failover, no DNS, undecided: not a bypass.
-        // Automatic only counts as the user's choice if `qnet dns auto` said so.
+        // Automatic only counts as the user's choice if `squelch dns auto` said so.
         assert!(!is_bypassed(Mode::Auto, &router, Some(&auto), pi(), true));
         assert!(
             is_bypassed(Mode::Auto, &router, Some(&auto), pi(), false),

@@ -1,1 +1,1 @@
-singleton QnetService 1.0 QnetService.qml
+singleton SquelchService 1.0 SquelchService.qml

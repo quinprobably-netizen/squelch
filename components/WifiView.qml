@@ -4,7 +4,7 @@ import QtQuick
 // use as a card of key/value lines (with Disconnect), then the networks in
 // range, strongest first, with the scan and its age in the head. A saved one
 // says "Saved"; a secured one that is not saved wears a lock and asks for its
-// passphrase in a row under it. Entering this view runs `qnet wifi scan
+// passphrase in a row under it. Entering this view runs `squelch wifi scan
 // --if-stale 60`; the panel never scans just because it opened.
 Column {
   id: view

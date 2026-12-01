@@ -4,7 +4,7 @@ import Quickshell
 import Quickshell.Io
 import "Model.js" as Model
 
-// The one `qnet watch` for the whole shell. The bar instantiates a widget per
+// The one `squelch watch` for the whole shell. The bar instantiates a widget per
 // monitor, so each Panel.qml would otherwise start its own poller; this
 // singleton owns the single child, and every Panel reads `snapshot` from here and
 // reports its open or closed state through setOpen().
@@ -24,7 +24,7 @@ import "Model.js" as Model
 Item {
   id: svc
 
-  readonly property string bin: Quickshell.env("HOME") + "/.local/bin/qnet"
+  readonly property string bin: Quickshell.env("HOME") + "/.local/bin/squelch"
 
   // The newest snapshot, normalised (Model.normalizeState); an empty state
   // until the first one arrives. appliedMs is when it was applied, for the
@@ -35,7 +35,7 @@ Item {
   property bool haveState: false
   // The child is running and has spoken since it started.
   property bool live: false
-  // No snapshot for longer than the grace period: the panel says qnet is down.
+  // No snapshot for longer than the grace period: the panel says squelch is down.
   property bool down: false
 
   property int attempt: 0

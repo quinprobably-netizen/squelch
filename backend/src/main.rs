@@ -1,24 +1,24 @@
-//! qnet: backend for the qqq.qnet Omarchy bar plugin.
+//! squelch: backend for the qqq.squelch Omarchy bar plugin.
 //!
-//!   qnet watch                     long-lived: JSON state lines on stdout
-//!   qnet state                     one state snapshot, then exit (debugging)
-//!   qnet dns pihole|auto [--force] DNS mode of the active connection
-//!   qnet dns pin <uuid> [--force]  pin a saved profile to the Pi-hole
-//!   qnet pihole pause [secs]|resume|setup <addr>
-//!   qnet wifi connect <ap-path>    passphrase on stdin
-//!   qnet wifi down|scan|radio on|off|forget <uuid>
-//!   qnet portal                    captive-portal browser, throwaway profile
-//!   qnet watchdog alerts|devices|know-all
-//!   qnet watchdog ack <id>|ack-all acknowledge a watchdog alert (or all) on the Pi
-//!   qnet watchdog know <mac> [label...]|forget <mac>   known-device list
-//!   qnet watchdog label <mac> [label...]   this PC's name for a device, on every list
-//!   qnet watchdog exempt <mac> [label...]|unexempt <mac>   ADS PASS list
+//!   squelch watch                     long-lived: JSON state lines on stdout
+//!   squelch state                     one state snapshot, then exit (debugging)
+//!   squelch dns pihole|auto [--force] DNS mode of the active connection
+//!   squelch dns pin <uuid> [--force]  pin a saved profile to the Pi-hole
+//!   squelch pihole pause [secs]|resume|setup <addr>
+//!   squelch wifi connect <ap-path>    passphrase on stdin
+//!   squelch wifi down|scan|radio on|off|forget <uuid>
+//!   squelch portal                    captive-portal browser, throwaway profile
+//!   squelch watchdog alerts|devices|know-all
+//!   squelch watchdog ack <id>|ack-all acknowledge a watchdog alert (or all) on the Pi
+//!   squelch watchdog know <mac> [label...]|forget <mac>   known-device list
+//!   squelch watchdog label <mac> [label...]   this PC's name for a device, on every list
+//!   squelch watchdog exempt <mac> [label...]|unexempt <mac>   ADS PASS list
 //!                                  (aliases: ads-pass, ads-block)
-//!   qnet watchdog exempt-default on|off   every device has ADS PASS but the blocked
-//!   qnet watchdog block <mac> [label...]|unblock <mac>|block-this   block list
-//!   qnet watchdog patch <mac> pass|blocked   one device's cord, in either mode
-//!   qnet watchdog gate <mac> <secs>   ADS PASS for a while (0 shuts it)
-//!   qnet watchdog pin set|clear    the Pi front panel's PIN (digits on stdin)
+//!   squelch watchdog exempt-default on|off   every device has ADS PASS but the blocked
+//!   squelch watchdog block <mac> [label...]|unblock <mac>|block-this   block list
+//!   squelch watchdog patch <mac> pass|blocked   one device's cord, in either mode
+//!   squelch watchdog gate <mac> <secs>   ADS PASS for a while (0 shuts it)
+//!   squelch watchdog pin set|clear    the Pi front panel's PIN (digits on stdin)
 //!
 //! One-shot verbs print one JSON line and exit 0 (`ok`) or 1.
 
@@ -59,7 +59,7 @@ use zeroize::Zeroizing;
 
 use actions::{ActionErr, ActionResult, Ctx};
 
-const USAGE: &str = "usage: qnet watch | state | dns pihole|auto [--force] | dns pin <uuid> [--force] | \
+const USAGE: &str = "usage: squelch watch | state | dns pihole|auto [--force] | dns pin <uuid> [--force] | \
 pihole pause [secs]|resume|setup <addr> | wifi connect <ap-path>|down|scan|forget <uuid>|radio on|off | portal | \
 watchdog alerts|devices|know-all | watchdog ack <id> | watchdog ack-all | watchdog know <mac> [label...] | \
 watchdog forget <mac> | watchdog label <mac> [label...] | \
@@ -313,7 +313,7 @@ fn pihole_client(cfg: &config::Config) -> Result<pihole::Pihole, ActionErr> {
     let p = cfg.pihole.as_ref().ok_or_else(|| {
         ActionErr::new(
             "unconfigured",
-            "no Pi-hole configured; run `qnet pihole setup <address>`",
+            "no Pi-hole configured; run `squelch pihole setup <address>`",
         )
     })?;
     let addr = p.address;
@@ -486,6 +486,7 @@ fn print_result(r: ActionResult) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    util::migrate_legacy_dirs();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match parse(&args) {
         Err(e) => print_result(Err(e)),
@@ -503,7 +504,7 @@ fn main() -> ExitCode {
         },
         Ok(Cmd::Portal) => cmd_portal(),
         Ok(Cmd::Version) => {
-            println!("qnet {}", env!("CARGO_PKG_VERSION"));
+            println!("squelch {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
         Ok(cmd) => print_result(run_oneshot(cmd)),
