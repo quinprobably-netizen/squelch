@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect width="64" height="64" rx="14" fill="#7BE36A"/>
+  <!-- Q: the tail is the antenna, rooted inside the bowl; the signal fills the bowl -->
+  <circle cx="30" cy="29" r="15" fill="none" stroke="#0F1F0C" stroke-width="6"/>
+  <path d="M33.5 32.5 C39 34 43 38.5 45.5 43.5 C47.5 47.5 51 50 55.5 49.5" fill="none" stroke="#0F1F0C" stroke-width="5.5" stroke-linecap="round"/>
+  <circle cx="33.5" cy="32.5" r="3.1" fill="#0F1F0C"/>
+  <path d="M27 32.5 A6.5 6.5 0 0 1 33.5 26 M21.5 32.5 A12 12 0 0 1 33.5 20.5" fill="none" stroke="#0F1F0C" stroke-width="3.4" stroke-linecap="round"/>
+</svg>
