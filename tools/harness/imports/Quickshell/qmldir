@@ -1,3 +1,4 @@
 module Quickshell
 singleton Quickshell 1.0 Quickshell.qml
+singleton QsWindow 1.0 QsWindow.qml
 ScriptModel 1.0 ScriptModel.qml

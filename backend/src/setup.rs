@@ -844,7 +844,12 @@ mod tests {
     }
 
     /// Run setup against a fake server with the address given on the command line.
-    fn go(addr: SocketAddr, p: &mut Script, store: &Store, cfg: &std::path::Path) -> ActionResult {
+    fn go(
+        addr: SocketAddr,
+        p: &mut Script,
+        store: &dyn SecretStore,
+        cfg: &std::path::Path,
+    ) -> ActionResult {
         run(Some(addr.ip()), addr.port(), p, store, cfg)
     }
 
@@ -1407,5 +1412,112 @@ mod tests {
             "when rollback fails, pending keyring slot MUST be retained so the active password is not lost"
         );
         assert!(!cfgp.exists());
+    }
+
+    /// SecretStore backed by a simulated `secret-tool lookup` command outcome
+    /// classified via `config::parse_lookup_output`.
+    struct CmdOutcomeStore {
+        base: Store,
+        pending_out: crate::proc::Output,
+    }
+
+    impl SecretStore for CmdOutcomeStore {
+        fn exists(&self, addr: IpAddr) -> bool {
+            self.base.exists(addr)
+        }
+        fn lookup(&self, addr: IpAddr) -> Result<Option<Zeroizing<String>>, String> {
+            self.base.lookup(addr)
+        }
+        fn store(&self, addr: IpAddr, secret: &str) -> Result<(), String> {
+            self.base.store(addr, secret)
+        }
+        fn lookup_pending(&self, _addr: IpAddr) -> Result<Option<Zeroizing<String>>, String> {
+            match config::parse_lookup_output(&self.pending_out) {
+                Ok(s) => Ok(Some(s)),
+                Err(config::SecretError::Missing(_)) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        fn store_pending(&self, addr: IpAddr, secret: &str) -> Result<(), String> {
+            self.base.store_pending(addr, secret)
+        }
+        fn clear_pending(&self, addr: IpAddr) -> Result<(), String> {
+            self.base.clear_pending(addr)
+        }
+    }
+
+    #[test]
+    fn pending_lookup_command_outcomes_cover_missing_error_and_recovery() {
+        let mk_out = |code: Option<i32>, stdout: &[u8], stderr: &[u8]| crate::proc::Output {
+            code,
+            stdout: Zeroizing::new(stdout.to_vec()),
+            stderr: Zeroizing::new(stderr.to_vec()),
+            timed_out: false,
+        };
+
+        // 1. Missing pending credential (exit 1, empty stderr) -> normal setup completes.
+        let log: Log = Arc::default();
+        let srv = fake_pihole("", log);
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        let store = CmdOutcomeStore {
+            base: Store::new(),
+            pending_out: mk_out(Some(1), b"", b""),
+        };
+        let mut p = script(vec![true]);
+        let r = go(srv.addr, &mut p, &store, &cfgp).unwrap();
+        assert_eq!(r["ok"], true);
+        assert!(r.get("recovered").is_none());
+        assert_eq!(store.base.primary.borrow().as_deref(), Some("app-secret"));
+
+        // 2. Locked / unavailable keyring (exit 1 with stderr) -> aborts with keyring error
+        //    instead of silently skipping pending-password recovery.
+        let log: Log = Arc::default();
+        let srv = fake_pihole("$BALLOON-HASH", log.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        let store = CmdOutcomeStore {
+            base: Store::new(),
+            pending_out: mk_out(Some(1), b"", b"secret-tool: The collection is locked\n"),
+        };
+        let mut p = script(vec![true]);
+        let e = go(srv.addr, &mut p, &store, &cfgp).unwrap_err();
+        assert_eq!(e.code, "keyring");
+        assert!(
+            e.detail.contains("The collection is locked"),
+            "expected bounded keyring diagnostic: {}",
+            e.detail
+        );
+        assert!(
+            log.lock().unwrap().is_empty(),
+            "must fail before attempting web login or rotation"
+        );
+        assert!(!cfgp.exists());
+
+        // 3. Present pending credential (exit 0 with secret on stdout) -> recovers and
+        //    promotes without exposing the secret in prompt output or JSON.
+        let log: Log = Arc::default();
+        let srv = fake_pihole("$BALLOON-HASH", log);
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        let store = CmdOutcomeStore {
+            base: Store::new(),
+            pending_out: mk_out(Some(0), b"app-secret\n", b""),
+        };
+        let mut p = script(vec![true]);
+        let r = go(srv.addr, &mut p, &store, &cfgp).unwrap();
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["recovered"], true);
+        assert_eq!(store.base.primary.borrow().as_deref(), Some("app-secret"));
+        let json_str = serde_json::to_string(&r).unwrap();
+        assert!(
+            !json_str.contains("app-secret"),
+            "JSON output must not expose secret"
+        );
+        assert!(
+            p.said.iter().all(|line| !line.contains("app-secret")),
+            "prompt output must not expose secret: {:?}",
+            p.said
+        );
     }
 }

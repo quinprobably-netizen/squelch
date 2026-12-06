@@ -23,6 +23,8 @@ pub struct Output {
     pub code: Option<i32>,
     /// Wiped on drop: this may be a secret from the keyring.
     pub stdout: Zeroizing<Vec<u8>>,
+    /// Bounded diagnostic output from the child; wiped on drop.
+    pub stderr: Zeroizing<Vec<u8>>,
     pub timed_out: bool,
 }
 
@@ -72,7 +74,8 @@ fn kill_group(pid: u32) {
 }
 
 /// Run `program` with `args`. `stdin` bytes (if any) are written and the pipe
-/// closed. stdout is capped at `max_out` bytes; stderr is discarded.
+/// closed. stdout is capped at `max_out` bytes; stderr is capped at
+/// `max_out.min(4096)` bytes.
 pub fn run(
     program: &str,
     args: &[&str],
@@ -89,9 +92,10 @@ pub fn run(
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
     let (out, out_done) = drain(child.stdout.take().expect("piped"), max_out);
+    let (err, err_done) = drain(child.stderr.take().expect("piped"), max_out.min(4096));
     if let (Some(data), Some(mut pipe)) = (stdin, child.stdin.take()) {
         let data = Zeroizing::new(data.to_vec());
         // Detached on purpose: a child that never reads must not block us.
@@ -119,14 +123,18 @@ pub fn run(
         return Ok(Output {
             code: status.code(),
             stdout: snapshot(&out),
+            stderr: snapshot(&err),
             timed_out,
         });
     }
-    // The child is gone; a lingering grandchild may still hold the pipe.
-    let _ = out_done.recv_timeout(DRAIN_GRACE);
+    // The child is gone; a lingering grandchild may still hold a pipe.
+    let deadline = Instant::now() + DRAIN_GRACE;
+    let _ = out_done.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    let _ = err_done.recv_timeout(deadline.saturating_duration_since(Instant::now()));
     Ok(Output {
         code: status.code(),
         stdout: snapshot(&out),
+        stderr: snapshot(&err),
         timed_out,
     })
 }
@@ -167,6 +175,22 @@ mod tests {
         .unwrap();
         assert_eq!(o.stdout.len(), 100);
         assert_eq!(o.code, Some(3));
+    }
+
+    #[test]
+    fn captures_and_caps_stderr() {
+        let o = run(
+            "sh",
+            &["-c", "echo secret-out; yes errline | head -c 10000 >&2; exit 1"],
+            None,
+            Duration::from_secs(5),
+            128,
+        )
+        .unwrap();
+        assert_eq!(o.code, Some(1));
+        assert_eq!(&o.stdout[..], b"secret-out\n");
+        assert_eq!(o.stderr.len(), 128);
+        assert!(o.stderr.starts_with(b"errline\n"));
     }
 
     #[test]

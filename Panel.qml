@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Hyprland
 import qs.Ui
 import qs.Commons
 import qs.Commons as Commons
@@ -1254,19 +1255,44 @@ Panel {
   }
 
   // -------------------------------------------------------------- IPC
+  // Test-only override for the monitor name so offscreen tests can simulate
+  // panel copies on separate monitors.
+  property string testScreenName: ""
+  readonly property string screenName: testScreenName !== "" ? testScreenName
+    : (QsWindow.window && QsWindow.window.screen ? String(QsWindow.window.screen.name || "") : "")
+
+  // The copy IPC should act on: the open one, else the one on the monitor
+  // Hyprland has focused, else this one. Only the first live ShellIpc answers
+  // a target, so without this a hotkey always hits monitor 1.
+  function ipcCopy() {
+    var copies = bar && typeof bar.moduleWidgets === "function" ? bar.moduleWidgets(moduleName) : []
+    for (var i = 0; i < copies.length; i++) {
+      if (copies[i] && copies[i].opened === true) return copies[i]
+    }
+    var focused = Hyprland.focusedMonitor ? String(Hyprland.focusedMonitor.name || "") : ""
+    for (var j = 0; j < copies.length; j++) {
+      if (copies[j] && focused !== "" && copies[j].screenName === focused) return copies[j]
+    }
+    return root
+  }
+
+  readonly property alias ipc: ipcHandler
+
   ShellIpc {
+    id: ipcHandler
     target: "qqq.squelch"
-    function open(): void { root.open() }
-    function close(): void { root.close() }
-    function show(): void { root.open() }
-    function hide(): void { root.close() }
-    function toggle(): void { root.toggle() }
+    function open(): void { root.ipcCopy().open() }
+    function close(): void { root.ipcCopy().close() }
+    function show(): void { root.ipcCopy().open() }
+    function hide(): void { root.ipcCopy().close() }
+    function toggle(): void { root.ipcCopy().toggle() }
     // Open the panel on a view: "main", "dns", "wifi" or "watchdog" (for
     // scripts and screenshots; no synthetic input needed).
     function view(name: string): void {
-      root.open()
-      if (name === "dns" || name === "wifi" || name === "watchdog") root.openView(name, false)
-      else if (root.page !== "main") root.goBack(false)
+      var c = root.ipcCopy()
+      c.open()
+      if (name === "dns" || name === "wifi" || name === "watchdog") c.openView(name, false)
+      else if (c.page !== "main") c.goBack(false)
     }
   }
 

@@ -66,19 +66,6 @@ impl Fallback {
     }
 }
 
-impl Fallback {
-    /// Which fallback `servers` are, if any (for a failover found already
-    /// in place).
-    pub fn identify(servers: &[Ipv4Addr], gateway: Option<Ipv4Addr>) -> Option<Fallback> {
-        [Fallback::Router, Fallback::Quad9, Fallback::Cloudflare]
-            .into_iter()
-            .find(|f| {
-                let want = f.servers(gateway);
-                !want.is_empty() && servers == want.as_slice()
-            })
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PiholeCfg {
     pub address: IpAddr,
@@ -246,7 +233,7 @@ pub fn save_pihole(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretError {
-    /// Nothing stored (or the keyring is locked / unavailable).
+    /// Nothing stored in the keyring (`secret-tool lookup` exited 1 with empty stderr).
     Missing(String),
     Failed(String),
 }
@@ -286,23 +273,69 @@ pub fn lookup_password(address: IpAddr) -> Result<Zeroizing<String>, SecretError
     }
     let addr = address.to_string();
     match lookup_secret("squelch", &addr) {
-        Err(SecretError::Missing(m)) => {
-            let Ok(old) = lookup_secret(crate::util::LEGACY_NAME, &addr) else {
-                return Err(SecretError::Missing(m));
-            };
-            if store_password(address, &old).is_ok() {
-                let _ = crate::proc::run(
-                    "secret-tool",
-                    &["clear", "service", crate::util::LEGACY_NAME, "pihole", &addr],
-                    None,
-                    SECRET_TIMEOUT,
-                    4096,
-                );
+        Err(SecretError::Missing(m)) => match lookup_secret(crate::util::LEGACY_NAME, &addr) {
+            Ok(old) => {
+                if store_password(address, &old).is_ok() {
+                    let _ = crate::proc::run(
+                        "secret-tool",
+                        &["clear", "service", crate::util::LEGACY_NAME, "pihole", &addr],
+                        None,
+                        SECRET_TIMEOUT,
+                        4096,
+                    );
+                }
+                Ok(old)
             }
-            Ok(old)
-        }
+            Err(SecretError::Missing(_)) => Err(SecretError::Missing(m)),
+            Err(e) => Err(e),
+        },
         other => other,
     }
+}
+
+fn stderr_summary(stderr: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stderr);
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(|line| line.chars().take(200).collect())
+}
+
+/// Classify a `secret-tool lookup` command result.
+///
+/// `secret-tool` reports "no matching item" by exiting 1 with empty stderr.
+/// Any non-empty stderr (locked keyring, D-Bus unavailable, permission error),
+/// non-1 failure exit code, signal termination, timeout, or empty exit-0 stdout
+/// is treated as `SecretError::Failed` with a bounded diagnostic so callers
+/// never confuse a keyring outage with a genuinely empty slot.
+pub(crate) fn parse_lookup_output(out: &crate::proc::Output) -> Result<Zeroizing<String>, SecretError> {
+    if out.timed_out {
+        return Err(SecretError::Failed("keyring did not answer".into()));
+    }
+    if out.code == Some(1) && out.stderr.iter().all(u8::is_ascii_whitespace) {
+        return Err(SecretError::Missing(
+            "no app password in the keyring".into(),
+        ));
+    }
+    if !out.success() {
+        let detail = match stderr_summary(&out.stderr) {
+            Some(msg) => format!("keyring lookup failed: {msg}"),
+            None => match out.code {
+                Some(c) => format!("keyring lookup failed (exit {c})"),
+                None => "keyring lookup terminated by signal".into(),
+            },
+        };
+        return Err(SecretError::Failed(detail));
+    }
+    let s = std::str::from_utf8(&out.stdout)
+        .map_err(|_| SecretError::Failed("secret is not UTF-8".into()))?;
+    let trimmed = s.trim_end_matches(['\n', '\r']);
+    if trimmed.is_empty() {
+        return Err(SecretError::Failed(
+            "keyring returned an empty secret".into(),
+        ));
+    }
+    Ok(Zeroizing::new(trimmed.to_string()))
 }
 
 fn lookup_secret(service: &str, addr: &str) -> Result<Zeroizing<String>, SecretError> {
@@ -314,17 +347,7 @@ fn lookup_secret(service: &str, addr: &str) -> Result<Zeroizing<String>, SecretE
         4096,
     )
     .map_err(|e| SecretError::Failed(format!("secret-tool: {e}")))?;
-    if out.timed_out {
-        return Err(SecretError::Failed("keyring did not answer".into()));
-    }
-    if !out.success() || out.stdout.is_empty() {
-        return Err(SecretError::Missing(
-            "no app password in the keyring".into(),
-        ));
-    }
-    let s = std::str::from_utf8(&out.stdout)
-        .map_err(|_| SecretError::Failed("secret is not UTF-8".into()))?;
-    Ok(Zeroizing::new(s.trim_end_matches(['\n', '\r']).to_string()))
+    parse_lookup_output(&out)
 }
 
 const PENDING_SERVICE: &str = "squelch-pending";
@@ -344,9 +367,11 @@ fn store_secret(service: &str, label: &str, addr: &str, secret: &str) -> Result<
     if out.success() {
         Ok(())
     } else {
-        Err(SecretError::Failed(
-            "could not store the secret in the keyring".into(),
-        ))
+        let msg = match stderr_summary(&out.stderr) {
+            Some(s) => format!("could not store the secret in the keyring: {s}"),
+            None => "could not store the secret in the keyring".into(),
+        };
+        Err(SecretError::Failed(msg))
     }
 }
 
@@ -365,9 +390,11 @@ fn clear_secret(service: &str, addr: &str) -> Result<(), SecretError> {
     if out.success() {
         Ok(())
     } else {
-        Err(SecretError::Failed(
-            "could not clear the secret in the keyring".into(),
-        ))
+        let msg = match stderr_summary(&out.stderr) {
+            Some(s) => format!("could not clear the secret in the keyring: {s}"),
+            None => "could not clear the secret in the keyring".into(),
+        };
+        Err(SecretError::Failed(msg))
     }
 }
 
@@ -539,5 +566,75 @@ mod tests {
             load(&dir.path().join("nope.toml")).unwrap(),
             Config::default()
         );
+    }
+
+    fn sim_out(code: Option<i32>, stdout: &[u8], stderr: &[u8], timed_out: bool) -> crate::proc::Output {
+        crate::proc::Output {
+            code,
+            stdout: Zeroizing::new(stdout.to_vec()),
+            stderr: Zeroizing::new(stderr.to_vec()),
+            timed_out,
+        }
+    }
+
+    #[test]
+    fn lookup_output_distinguishes_missing_from_keyring_errors() {
+        // Genuine miss: exit 1 with empty (or whitespace-only) stderr.
+        assert!(matches!(
+            parse_lookup_output(&sim_out(Some(1), b"", b"", false)),
+            Err(SecretError::Missing(_))
+        ));
+        assert!(matches!(
+            parse_lookup_output(&sim_out(Some(1), b"", b" \n\t ", false)),
+            Err(SecretError::Missing(_))
+        ));
+
+        // Exit 1 with stderr (locked keyring / D-Bus failure) must be Failed, never Missing.
+        let err = parse_lookup_output(&sim_out(
+            Some(1),
+            b"do-not-leak-me",
+            b"secret-tool: Cannot autolaunch D-Bus without X11 $DISPLAY\n",
+            false,
+        ))
+        .unwrap_err();
+        match err {
+            SecretError::Failed(msg) => {
+                assert!(msg.contains("Cannot autolaunch D-Bus"), "{msg}");
+                assert!(!msg.contains("do-not-leak-me"), "never leak stdout secret");
+            }
+            other => panic!("expected SecretError::Failed, got {other:?}"),
+        }
+
+        // Long stderr is bounded to a single trimmed line <= 200 chars.
+        let huge = format!("  {}\nsecond line\n", "x".repeat(500));
+        match parse_lookup_output(&sim_out(Some(1), b"", huge.as_bytes(), false)) {
+            Err(SecretError::Failed(msg)) => {
+                assert!(msg.len() <= 240, "bounded diagnostic, got len {}", msg.len());
+                assert!(!msg.contains("second line"));
+            }
+            other => panic!("expected bounded Failed, got {other:?}"),
+        }
+
+        // Other non-zero exits, signal termination, timeout, and empty exit-0 stdout are Failed.
+        assert!(matches!(
+            parse_lookup_output(&sim_out(Some(2), b"", b"", false)),
+            Err(SecretError::Failed(_))
+        ));
+        assert!(matches!(
+            parse_lookup_output(&sim_out(None, b"", b"", false)),
+            Err(SecretError::Failed(_))
+        ));
+        assert!(matches!(
+            parse_lookup_output(&sim_out(Some(1), b"", b"", true)),
+            Err(SecretError::Failed(_))
+        ));
+        assert!(matches!(
+            parse_lookup_output(&sim_out(Some(0), b"", b"", false)),
+            Err(SecretError::Failed(_))
+        ));
+
+        // Present secret trims trailing CR/LF.
+        let ok = parse_lookup_output(&sim_out(Some(0), b"top-secret-pw\r\n", b"", false)).unwrap();
+        assert_eq!(&*ok, "top-secret-pw");
     }
 }

@@ -553,6 +553,56 @@ fn parse_v6_dns(d: &Dict) -> Vec<Ipv6Addr> {
     out
 }
 
+fn parse_runtime_dns_server(entry: &str) -> Option<RuntimeDnsServer> {
+    let (addr_part, tls_part) = match entry.split_once('#') {
+        Some((a, name)) => (a, Some(name)),
+        None => (entry, None),
+    };
+    let addr: Ipv4Addr = addr_part.trim().parse().ok()?;
+    let tls_name = tls_part
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Some(RuntimeDnsServer { addr, tls_name })
+}
+
+/// Read IPv4 DNS servers preserving DNS-over-TLS `#hostname` SNI suffixes from
+/// `ipv4.dns-data`. Prefers `dns-data` over legacy `ipv4.dns` because
+/// NetworkManager can populate both in `GetAppliedConnection`, with SNI names
+/// present only in `dns-data`.
+fn parse_v4_runtime_servers(d: &Dict) -> Vec<RuntimeDnsServer> {
+    let mut out = Vec::new();
+    if let Some(Value::Array(a)) = d.get("dns-data").map(|v| unwrap_variant(v)) {
+        for e in a.inner() {
+            if let Some(s) = as_string(e) {
+                if let Some(srv) = parse_runtime_dns_server(&s) {
+                    out.push(srv);
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        for ip in parse_v4_dns(d) {
+            out.push(RuntimeDnsServer::plain(ip));
+        }
+    }
+    out
+}
+
+pub fn parse_applied_dns(s: &Settings) -> AppliedDns {
+    let empty = Dict::new();
+    let v4 = section_dict(s, "ipv4").unwrap_or(&empty);
+    let conn = section_dict(s, "connection").unwrap_or(&empty);
+    let settings = parse_dns_settings(s);
+    let v4_servers = parse_v4_runtime_servers(v4);
+    let dns_over_tls_strict = d_i64(conn, "dns-over-tls") == Some(NM_DNS_OVER_TLS_YES as i64);
+    AppliedDns {
+        settings,
+        v4_servers,
+        dns_over_tls_strict,
+    }
+}
+
 pub fn parse_dns_settings(s: &Settings) -> DnsSettings {
     let empty = Dict::new();
     let v4 = section_dict(s, "ipv4").unwrap_or(&empty);
@@ -624,6 +674,8 @@ pub fn apply_runtime_dns(s: &mut Settings, rt: &RuntimeDns) {
     if rt.dns_over_tls {
         let conn = s.entry("connection".into()).or_default();
         conn.insert("dns-over-tls".into(), ov(NM_DNS_OVER_TLS_YES));
+    } else if let Some(conn) = s.get_mut("connection") {
+        conn.remove("dns-over-tls");
     }
 }
 
@@ -925,7 +977,7 @@ impl NetBackend for DbusBackend {
         })
     }
 
-    fn applied_dns(&self, iface: &str) -> NetResult<DnsSettings> {
+    fn applied_dns(&self, iface: &str) -> NetResult<AppliedDns> {
         let dev = self.device_by_iface(iface)?;
         let m = self.call(
             NM,
@@ -938,7 +990,7 @@ impl NetBackend for DbusBackend {
             .body()
             .deserialize()
             .map_err(|e| NetError::Bus(e.to_string()))?;
-        Ok(parse_dns_settings(&settings))
+        Ok(parse_applied_dns(&settings))
     }
 
     fn set_profile_dns(&self, uuid: &str, dns: &DnsSettings) -> NetResult<()> {
@@ -1514,6 +1566,48 @@ mod tests {
         let parsed = parse_dns_settings(&s);
         assert_eq!(parsed.v4_dns, vec![Ipv4Addr::new(192, 168, 1, 1)]);
         assert!(parsed.v4_ignore_auto && parsed.v6_ignore_auto);
+    }
+
+    #[test]
+    fn parse_applied_dns_reads_strict_dot_and_sni_even_when_legacy_dns_also_present() {
+        let mut s = sample_settings();
+        let rt = RuntimeDns {
+            servers: vec![
+                RuntimeDnsServer::dot(Ipv4Addr::new(9, 9, 9, 9), "dns.quad9.net"),
+                RuntimeDnsServer::dot(Ipv4Addr::new(149, 112, 112, 112), "dns.quad9.net"),
+            ],
+            dns_over_tls: true,
+        };
+        apply_runtime_dns(&mut s, &rt);
+        // Simulate NM populating legacy ipv4.dns alongside ipv4.dns-data.
+        s.get_mut("ipv4").unwrap().insert(
+            "dns".into(),
+            ov(vec![
+                u32::from_ne_bytes([9, 9, 9, 9]),
+                u32::from_ne_bytes([149, 112, 112, 112]),
+            ]),
+        );
+        let applied = parse_applied_dns(&s);
+        assert!(applied.dns_over_tls_strict);
+        assert_eq!(applied.v4_servers, rt.servers);
+        assert!(applied.matches_runtime_dns(&rt));
+
+        // Opportunistic DoT (1) is not strict.
+        s.get_mut("connection")
+            .unwrap()
+            .insert("dns-over-tls".into(), ov(1i32));
+        let opp = parse_applied_dns(&s);
+        assert!(!opp.dns_over_tls_strict);
+        assert!(!opp.matches_runtime_dns(&rt));
+
+        // Strict DoT without SNI in dns-data fails identity check.
+        s.get_mut("connection")
+            .unwrap()
+            .insert("dns-over-tls".into(), ov(NM_DNS_OVER_TLS_YES));
+        s.get_mut("ipv4").unwrap().remove("dns-data");
+        let no_sni = parse_applied_dns(&s);
+        assert!(no_sni.dns_over_tls_strict);
+        assert!(!no_sni.matches_runtime_dns(&rt));
     }
 
     #[test]

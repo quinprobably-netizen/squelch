@@ -381,11 +381,6 @@ impl Watch {
             .filter(|d| d.is_up())
     }
 
-    fn primary_profile(&self) -> Option<&Profile> {
-        let uuid = &self.primary()?.active.as_ref()?.uuid;
-        self.profiles.iter().find(|p| &p.uuid == uuid)
-    }
-
     fn update_candidate(&mut self) {
         let next = if self.cfg.pihole.is_some() {
             None
@@ -491,31 +486,103 @@ impl Watch {
         if let Some(tx) = &self.probe_tx {
             let _ = tx.send(ProbeCtl::Open(self.open));
         }
-        self.adopt_stranded_failover();
+        self.adopt_stranded_failover(now_ms);
         self.touch();
     }
 
-    /// A previous squelch may have died while failed over. If the device runs
-    /// different DNS than its saved Pi-hole profile, treat that as an active
-    /// failover so recovery puts it right.
-    fn adopt_stranded_failover(&mut self) {
-        if !self.eligible() {
-            return;
-        }
-        let (Some(dev), Some(profile)) = (self.primary(), self.primary_profile()) else {
+    /// A previous squelch may have died while failed over. Under the
+    /// cross-process DNS lock, re-read the eligible link and its applied DNS
+    /// (including `connection.dns-over-tls` and server SNI names). If the
+    /// device runs different DNS than its saved Pi-hole profile, compare it
+    /// against the current authorized fallback policy: adopt it cleanly when
+    /// it already satisfies the policy, otherwise replace it immediately with
+    /// the authorized fallback (or surface a reconciliation error without
+    /// silently adopting a disallowed override).
+    fn adopt_stranded_failover(&mut self, now_ms: u64) {
+        let Some(pihole) = self.cfg.pihole.as_ref().map(|p| p.address) else {
             return;
         };
-        let (iface, saved) = (dev.iface.clone(), profile.dns.v4_dns.clone());
-        let key = self.link_key();
-        let gateway = self.primary().and_then(|d| d.gateway);
-        if let Ok(applied) = self.be.applied_dns(&iface) {
-            if applied.v4_dns != saved {
+        if !self.cfg.failover.enabled || !self.eligible() {
+            return;
+        }
+        let Ok(Some(_lock)) = util::try_lock(&self.runtime_dir.join("dns.lock")) else {
+            self.op_error =
+                "failover reconciliation: another squelch operation is changing DNS".into();
+            return;
+        };
+        let snap = match self.be.snapshot(false) {
+            Ok(s) => s,
+            Err(e) => {
+                self.op_error = format!("failover reconciliation: {}", e.detail());
+                return;
+            }
+        };
+        let profiles = match self.be.profiles() {
+            Ok(p) => p,
+            Err(e) => {
+                self.op_error = format!("failover reconciliation: {}", e.detail());
+                return;
+            }
+        };
+        let Some(dev) = snap.primary_device().filter(|d| d.is_up()) else {
+            return;
+        };
+        let Some(uuid) = dev.active.as_ref().map(|a| a.uuid.clone()) else {
+            return;
+        };
+        let Some(profile) = profiles.iter().find(|pr| pr.uuid == uuid) else {
+            return;
+        };
+        if !dnsmodel::profile_pinned(&profile.dns, pihole) {
+            return;
+        }
+        let applied = match self.be.applied_dns(&dev.iface) {
+            Ok(a) => a,
+            Err(e) => {
+                self.op_error = format!("failover reconciliation: {}", e.detail());
+                return;
+            }
+        };
+        // Device is running its saved Pi-hole profile: nothing stranded.
+        if applied.settings == profile.dns && !applied.dns_over_tls_strict {
+            return;
+        }
+        let (used, expected_dns, plan_reason) = self.fallback_plan(&uuid, dev);
+        if applied.matches_runtime_dns(&expected_dns) {
+            self.op_error.clear();
+            self.fo.adopt(
+                util::unix_secs(),
+                "device was running different DNS than its saved profile",
+            );
+            self.engaged = Some(LinkKey {
+                iface: dev.iface.clone(),
+                uuid,
+            });
+            self.fallback_in_use = Some(used);
+            return;
+        }
+        if expected_dns.is_empty() {
+            self.op_error =
+                "failover reconciliation: no authorized fallback servers available".into();
+            return;
+        }
+        match self.be.reapply_runtime_dns(&dev.iface, &expected_dns) {
+            Ok(()) => {
+                self.op_error.clear();
                 self.fo.adopt(
                     util::unix_secs(),
-                    "device was running different DNS than its saved profile",
+                    &format!("replaced disallowed stranded DNS override ({plan_reason})"),
                 );
-                self.engaged = key;
-                self.fallback_in_use = Fallback::identify(&applied.v4_dns, gateway);
+                self.engaged = Some(LinkKey {
+                    iface: dev.iface.clone(),
+                    uuid,
+                });
+                self.fallback_in_use = Some(used);
+                self.read_resolver(now_ms);
+                self.resolver_due_ms = now_ms + RESOLVER_FOLLOWUP_MS;
+            }
+            Err(e) => {
+                self.op_error = format!("failover reconciliation: {}", e.detail());
             }
         }
     }
@@ -856,19 +923,31 @@ impl Watch {
         }
     }
 
-    /// True when `dev` is a Wi-Fi device currently associated with an open
-    /// (unencrypted, unauthenticated) access point.
-    fn active_wifi_is_open(dev: &Device) -> bool {
+    /// For Wi-Fi links, require positive evidence that the active access point
+    /// uses an authenticated security mode (PSK, SAE, or Enterprise) before
+    /// permitting opted-in plaintext router DNS. Ethernet links return `None`.
+    fn wifi_router_rejection(dev: &Device) -> Option<&'static str> {
+        if dev.kind != DeviceKind::Wifi {
+            return None;
+        }
         let Some(w) = &dev.wifi else {
-            return false;
+            return Some("active Wi-Fi AP security is unavailable");
         };
         let Some(active_path) = w.active_ap.as_ref() else {
-            return false;
+            return Some("active Wi-Fi AP security is unavailable");
         };
-        w.aps
-            .iter()
-            .find(|ap| &ap.path == active_path)
-            .is_some_and(|ap| ap.security() == Security::Open)
+        let Some(ap) = w.aps.iter().find(|ap| &ap.path == active_path) else {
+            return Some("active Wi-Fi AP security is unavailable");
+        };
+        match ap.security() {
+            sec if sec.is_authenticated() => None,
+            Security::Open => Some("open Wi-Fi cannot authenticate router DNS"),
+            Security::Owe => Some("Enhanced Open (OWE) Wi-Fi cannot authenticate router DNS"),
+            Security::Wep => {
+                Some("unauthenticated or legacy Wi-Fi security cannot authenticate router DNS")
+            }
+            Security::Psk | Security::Sae | Security::Enterprise => None,
+        }
     }
 
     fn with_mismatch_note(&self, mut reason: String) -> String {
@@ -882,10 +961,11 @@ impl Watch {
     ///
     /// Default fallback is authenticated DNS-over-TLS (`quad9` or `cloudflare`).
     /// Unauthenticated `router` DNS is only permitted when explicitly opted in
-    /// (`failover.allow_unauthenticated_router = true`), the active Wi-Fi AP is
-    /// not open, the gateway IP/MAC hints match what was recorded, and the
-    /// router does not forward to the Pi-hole. Gateway IP and MAC are treated
-    /// strictly as hints, never as cryptographic proof of network identity.
+    /// (`failover.allow_unauthenticated_router = true`), the active Wi-Fi AP
+    /// has positive authenticated security evidence (PSK/SAE/Enterprise), the
+    /// gateway IP/MAC hints match what was recorded, and the router does not
+    /// forward to the Pi-hole. Gateway IP and MAC are treated strictly as
+    /// hints, never as cryptographic proof of network identity.
     fn fallback_plan(&self, uuid: &str, dev: &Device) -> (Fallback, RuntimeDns, String) {
         let want = self.cfg.failover.fallback;
         if want != Fallback::Router {
@@ -905,14 +985,13 @@ impl Watch {
                 ),
             );
         }
-        if Self::active_wifi_is_open(dev) {
+        if let Some(why) = Self::wifi_router_rejection(dev) {
             return (
                 Fallback::Quad9,
                 Fallback::Quad9.runtime_dns(None),
-                self.with_mismatch_note(
-                    "Pi-hole not answering; open Wi-Fi cannot authenticate router DNS, using quad9 DoT"
-                        .into(),
-                ),
+                self.with_mismatch_note(format!(
+                    "Pi-hole not answering; {why}, using quad9 DoT"
+                )),
             );
         }
         let gateway = dev.gateway;
@@ -2126,13 +2205,20 @@ mod tests {
         let be = FakeNet::live_machine();
         be.reapply_runtime_dns("wlp7s0", &Fallback::Quad9.runtime_dns(None))
             .unwrap();
+        let writes_before = be.writes();
         let mut r = rig_with(Some(config_text("enabled = true")), be);
+        assert_eq!(
+            r.be.writes(),
+            writes_before,
+            "valid strict DoT override is adopted cleanly without rewriting NM"
+        );
         assert!(
             r.w.failover_active(),
             "device runs fallback DNS but the profile says Pi-hole"
         );
         assert_eq!(r.w.state(false).dns.mode, "fallback");
         assert_eq!(r.w.state(false).dns.failover.fallback, "quad9");
+        assert_eq!(r.w.state(false).error, "");
         r.settle();
         r.probe(true, None);
         r.probe(true, None);
@@ -2143,6 +2229,215 @@ mod tests {
             r.be.link_servers(),
             vec![PI.parse::<std::net::IpAddr>().unwrap()]
         );
+    }
+
+    fn legacy_plain_applied(ips: &[Ipv4Addr]) -> AppliedDns {
+        AppliedDns {
+            settings: DnsSettings {
+                v4_method: "auto".into(),
+                v4_dns: ips.to_vec(),
+                v4_ignore_auto: true,
+                v6_method: "auto".into(),
+                v6_dns: vec![],
+                v6_ignore_auto: true,
+            },
+            v4_servers: ips.iter().copied().map(RuntimeDnsServer::plain).collect(),
+            dns_over_tls_strict: false,
+        }
+    }
+
+    fn rig_with_preseeded_dir(
+        cfg_text: String,
+        be: FakeNet,
+        setup_dirs: impl FnOnce(&std::path::Path, &std::path::Path),
+    ) -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(&cfg_path, cfg_text).unwrap();
+        let state_dir = dir.path().join("state");
+        let run_dir = dir.path().join("run");
+        setup_dirs(&state_dir, &run_dir);
+        let be = Arc::new(be);
+        let notes = Arc::new(Mutex::new(Vec::new()));
+        let n2 = notes.clone();
+        let mut w = Watch::new(Box::new(be.clone()), cfg_path);
+        w.set_state_dir(state_dir);
+        w.set_runtime_dir(run_dir);
+        w.set_api_check(Arc::new(|_, _| ApiLiveness::Alive));
+        w.set_mac_lookup(Arc::new(|_, _| Some(MAC)));
+        w.set_notifier(Box::new(move |t, b| {
+            n2.lock().unwrap().push((t.into(), b.into()))
+        }));
+        w.startup(0);
+        Rig {
+            w,
+            be,
+            notes,
+            dir,
+            t: 0,
+        }
+    }
+
+    #[test]
+    fn stranded_legacy_plaintext_quad9_is_upgraded_to_strict_dot_and_recovers() {
+        let be = FakeNet::live_machine();
+        // Simulate an upgrade while failed over on legacy plaintext Quad9 (no DoT / no SNI).
+        be.set_applied_dns(legacy_plain_applied(&Fallback::Quad9.servers(None)));
+        let mut r = rig_with(Some(config_text("enabled = true")), be);
+        assert_eq!(
+            r.runtime_calls(),
+            vec![QUAD9_DOT_CALL],
+            "legacy plaintext Quad9 must be upgraded immediately to strict DoT with SNI"
+        );
+        let applied = r.be.applied_dns_snapshot();
+        assert!(applied.dns_over_tls_strict);
+        assert!(applied.matches_runtime_dns(&Fallback::Quad9.runtime_dns(None)));
+        assert!(r.w.failover_active());
+        assert_eq!(r.w.state(false).dns.mode, "fallback");
+        assert_eq!(r.w.state(false).dns.failover.fallback, "quad9");
+        assert_eq!(r.w.state(false).error, "");
+
+        // Recovery puts the pinned Pi-hole profile back after 3 good probes.
+        r.settle();
+        r.probe(true, None);
+        r.probe(true, None);
+        assert!(r.w.failover_active());
+        r.probe(true, None);
+        assert!(!r.w.failover_active());
+        assert_eq!(
+            r.be.link_servers(),
+            vec![PI.parse::<std::net::IpAddr>().unwrap()]
+        );
+    }
+
+    #[test]
+    fn stranded_unconsented_router_override_is_replaced_with_strict_dot() {
+        let be = FakeNet::live_machine();
+        be.set_applied_dns(legacy_plain_applied(&[Ipv4Addr::new(192, 168, 1, 1)]));
+        // Legacy config with fallback = "router" but no allow_unauthenticated_router opt-in.
+        let r = rig_with_preseeded_dir(
+            config_text("enabled = true\nfallback = \"router\""),
+            be,
+            |state_dir, _| {
+                actions::record_link_trust(state_dir, U_WIFI, "192.168.1.1".parse().unwrap(), MAC)
+                    .unwrap();
+            },
+        );
+        assert_eq!(
+            r.runtime_calls(),
+            vec![QUAD9_DOT_CALL],
+            "unconsented router override must be replaced with strict Quad9 DoT"
+        );
+        assert!(r.w.failover_active());
+        assert_eq!(r.w.state(false).dns.failover.fallback, "quad9");
+        assert!(r
+            .be
+            .applied_dns_snapshot()
+            .matches_runtime_dns(&Fallback::Quad9.runtime_dns(None)));
+    }
+
+    #[test]
+    fn opt_in_router_fallback_refuses_owe_and_unavailable_ap_security_on_engage_and_adoption() {
+        let optin =
+            config_text("enabled = true\nfallback = \"router\"\nallow_unauthenticated_router = true");
+
+        // 1. Enhanced Open (OWE) on fresh failover engage.
+        let be = FakeNet::live_machine();
+        be.set_active_ap_owe();
+        let mut r = rig_with(Some(optin.clone()), be);
+        record(&r, "192.168.1.1", MAC);
+        r.settle();
+        r.fail3();
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
+        assert_eq!(r.w.state(false).dns.failover.fallback, "quad9");
+        assert!(r.w.state(false).dns.failover.reason.contains("OWE"));
+
+        // 2. Missing active_ap on fresh failover engage.
+        let be = FakeNet::live_machine();
+        be.set_active_ap_missing();
+        let mut r = rig_with(Some(optin.clone()), be);
+        record(&r, "192.168.1.1", MAC);
+        r.settle();
+        r.fail3();
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
+        assert!(r.w.state(false).dns.failover.reason.contains("unavailable"));
+
+        // 3. active_ap path present but AP entry missing from aps list on fresh engage.
+        let be = FakeNet::live_machine();
+        be.drop_active_ap_from_list();
+        let mut r = rig_with(Some(optin.clone()), be);
+        record(&r, "192.168.1.1", MAC);
+        r.settle();
+        r.fail3();
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
+        assert!(r.w.state(false).dns.failover.reason.contains("unavailable"));
+
+        // 4. Stranded router override on OWE Wi-Fi at startup is replaced with strict Quad9 DoT.
+        let be = FakeNet::live_machine();
+        be.set_active_ap_owe();
+        be.set_applied_dns(legacy_plain_applied(&[Ipv4Addr::new(192, 168, 1, 1)]));
+        let r = rig_with_preseeded_dir(optin.clone(), be, |state_dir, _| {
+            actions::record_link_trust(state_dir, U_WIFI, "192.168.1.1".parse().unwrap(), MAC)
+                .unwrap();
+        });
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
+        assert!(r.w.failover_active());
+        assert_eq!(r.w.state(false).dns.failover.fallback, "quad9");
+
+        // 5. Stranded router override with unavailable AP security at startup is replaced with strict Quad9 DoT.
+        let be = FakeNet::live_machine();
+        be.drop_active_ap_from_list();
+        be.set_applied_dns(legacy_plain_applied(&[Ipv4Addr::new(192, 168, 1, 1)]));
+        let r = rig_with_preseeded_dir(optin, be, |state_dir, _| {
+            actions::record_link_trust(state_dir, U_WIFI, "192.168.1.1".parse().unwrap(), MAC)
+                .unwrap();
+        });
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
+        assert!(r.w.failover_active());
+        assert_eq!(r.w.state(false).dns.failover.fallback, "quad9");
+    }
+
+    #[test]
+    fn stranded_disallowed_override_surfaces_error_and_is_not_silently_adopted_when_reconcile_fails()
+    {
+        // Case A: reapply_runtime_dns fails while replacing legacy plaintext Quad9.
+        let be = FakeNet::live_machine();
+        be.set_applied_dns(legacy_plain_applied(&Fallback::Quad9.servers(None)));
+        be.fail_reapply(Some(NetError::Denied("polkit refused".into())));
+        let r = rig_with(Some(config_text("enabled = true")), be);
+        assert!(
+            !r.w.failover_active(),
+            "failed reconciliation must not silently adopt disallowed override"
+        );
+        let st = r.w.state(false);
+        assert!(
+            st.error.contains("failover reconciliation"),
+            "expected reconciliation error, got: {}",
+            st.error
+        );
+        assert!(
+            st.dns.bypassed,
+            "unadopted disallowed override must stay visible to leak detector"
+        );
+
+        // Case B: dns.lock is held by another squelch operation at startup.
+        let be = FakeNet::live_machine();
+        be.set_applied_dns(legacy_plain_applied(&Fallback::Quad9.servers(None)));
+        let held_slot: Arc<Mutex<Option<util::FileLock>>> = Arc::new(Mutex::new(None));
+        let held_ref = held_slot.clone();
+        let r = rig_with_preseeded_dir(config_text("enabled = true"), be, |_, run_dir| {
+            let lock = util::try_lock(&run_dir.join("dns.lock"))
+                .unwrap()
+                .expect("free lock");
+            *held_ref.lock().unwrap() = Some(lock);
+        });
+        assert!(
+            !r.w.failover_active(),
+            "cannot adopt or reconcile while dns.lock is held"
+        );
+        assert!(r.runtime_calls().is_empty());
+        assert!(r.w.state(false).error.contains("another squelch operation"));
+        drop(held_slot);
     }
 
     #[test]

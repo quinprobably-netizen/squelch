@@ -63,6 +63,13 @@ impl Security {
             Security::Enterprise => "enterprise",
         }
     }
+
+    /// True only for Wi-Fi security modes that authenticate the access point
+    /// (WPA/WPA2-PSK, WPA3-SAE, 802.1X Enterprise). Open, Enhanced Open (OWE),
+    /// and legacy/unclassified WEP do not authenticate the AP.
+    pub fn is_authenticated(&self) -> bool {
+        matches!(self, Security::Psk | Security::Sae | Security::Enterprise)
+    }
 }
 
 const AP_FLAG_PRIVACY: u32 = 0x1;
@@ -353,6 +360,51 @@ impl RuntimeDns {
     }
 }
 
+/// DNS settings currently applied on a device (`Device.GetAppliedConnection`),
+/// including per-server DNS-over-TLS server names (`ipv4.dns-data`) and
+/// `connection.dns-over-tls` transport policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppliedDns {
+    pub settings: DnsSettings,
+    /// IPv4 servers with optional DNS-over-TLS server names (`ip#hostname`).
+    pub v4_servers: Vec<RuntimeDnsServer>,
+    /// True only when `connection.dns-over-tls == 2` (`yes` / strict DoT,
+    /// no plaintext downgrade).
+    pub dns_over_tls_strict: bool,
+}
+
+impl AppliedDns {
+    #[cfg(test)]
+    pub fn from_settings(settings: DnsSettings) -> Self {
+        let v4_servers = settings
+            .v4_dns
+            .iter()
+            .copied()
+            .map(RuntimeDnsServer::plain)
+            .collect();
+        Self {
+            settings,
+            v4_servers,
+            dns_over_tls_strict: false,
+        }
+    }
+
+    /// True when the applied connection matches `expected` on transport mode,
+    /// server addresses, TLS server names (SNI), and auto-DNS/IPv6 isolation.
+    pub fn matches_runtime_dns(&self, expected: &RuntimeDns) -> bool {
+        if !self.settings.v4_ignore_auto
+            || !self.settings.v6_ignore_auto
+            || !self.settings.v6_dns.is_empty()
+        {
+            return false;
+        }
+        if expected.dns_over_tls != self.dns_over_tls_strict {
+            return false;
+        }
+        self.v4_servers == expected.servers
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     pub path: String,
@@ -459,8 +511,9 @@ pub trait NetBackend: Send {
     /// resolved's view: global servers, fallback, and for each link in
     /// `ifindexes` plus every link that has servers, servers/current/route.
     fn resolver(&self, ifindexes: &[(u32, String)]) -> NetResult<ResolverSnapshot>;
-    /// DNS settings the device is running right now (applied connection).
-    fn applied_dns(&self, iface: &str) -> NetResult<DnsSettings>;
+    /// DNS settings the device is running right now (applied connection),
+    /// including DNS-over-TLS mode and server SNI names.
+    fn applied_dns(&self, iface: &str) -> NetResult<AppliedDns>;
     /// Write DNS settings into a saved profile, keeping its secrets.
     fn set_profile_dns(&self, uuid: &str, dns: &DnsSettings) -> NetResult<()>;
     /// `Device.Reapply` of the saved profile.
@@ -624,7 +677,7 @@ pub mod fake {
     pub struct Inner {
         pub snap: NetSnapshot,
         pub profiles: Vec<Profile>,
-        pub applied: DnsSettings,
+        pub applied: AppliedDns,
         pub link_servers: Vec<IpAddr>,
         pub dhcp: Vec<IpAddr>,
         pub calls: Vec<String>,
@@ -682,8 +735,8 @@ pub mod fake {
             let snap = fx::snapshot(vec![dev]);
             let profiles = vec![fx::redwood(), fx::eth1(), fx::eth2()];
             let dhcp = vec![fx::gw()];
-            let applied = profiles[0].dns.clone();
-            let link_servers = servers_of(&applied, &dhcp);
+            let applied = AppliedDns::from_settings(profiles[0].dns.clone());
+            let link_servers = servers_of(&applied.settings, &dhcp);
             FakeNet {
                 inner: Mutex::new(Inner {
                     snap,
@@ -731,8 +784,9 @@ pub mod fake {
             let mut g = self.inner.lock().unwrap();
             let uuid = g.snap.devices[0].active.as_ref().map(|a| a.uuid.clone());
             if let Some(u) = uuid {
-                g.applied = g.profiles.iter().find(|p| p.uuid == u).unwrap().dns.clone();
-                g.link_servers = servers_of(&g.applied, &g.dhcp);
+                let dns = g.profiles.iter().find(|p| p.uuid == u).unwrap().dns.clone();
+                g.applied = AppliedDns::from_settings(dns);
+                g.link_servers = servers_of(&g.applied.settings, &g.dhcp);
             }
         }
         pub fn set_link_down(&self) {
@@ -779,17 +833,51 @@ pub mod fake {
         pub fn set_gateway(&self, gw: Option<std::net::Ipv4Addr>) {
             self.inner.lock().unwrap().snap.devices[0].gateway = gw;
         }
-        /// Change the active Wi-Fi AP's security flags (e.g. simulate a rogue
-        /// open AP matching a saved open SSID).
-        pub fn set_active_ap_open(&self) {
+        /// Set the applied DNS directly (for testing stranded legacy or
+        /// non-compliant runtime overrides at startup).
+        pub fn set_applied_dns(&self, applied: AppliedDns) {
+            let mut g = self.inner.lock().unwrap();
+            g.link_servers = servers_of(&applied.settings, &g.dhcp);
+            g.applied = applied;
+        }
+        pub fn applied_dns_snapshot(&self) -> AppliedDns {
+            self.inner.lock().unwrap().applied.clone()
+        }
+        /// Change the active Wi-Fi AP's security flags.
+        pub fn set_active_ap_security(&self, flags: u32, wpa: u32, rsn: u32) {
             let mut g = self.inner.lock().unwrap();
             if let Some(w) = g.snap.devices[0].wifi.as_mut() {
                 if let Some(active_path) = w.active_ap.clone() {
                     if let Some(ap) = w.aps.iter_mut().find(|a| a.path == active_path) {
-                        ap.flags = 0;
-                        ap.wpa = 0;
-                        ap.rsn = 0;
+                        ap.flags = flags;
+                        ap.wpa = wpa;
+                        ap.rsn = rsn;
                     }
+                }
+            }
+        }
+        /// Change the active Wi-Fi AP's security flags (e.g. simulate a rogue
+        /// open AP matching a saved open SSID).
+        pub fn set_active_ap_open(&self) {
+            self.set_active_ap_security(0, 0, 0);
+        }
+        /// Simulate an Enhanced Open (OWE, RFC 8110) active Wi-Fi AP.
+        pub fn set_active_ap_owe(&self) {
+            self.set_active_ap_security(1, 0, 0x800);
+        }
+        /// Simulate missing `active_ap` on a Wi-Fi device.
+        pub fn set_active_ap_missing(&self) {
+            let mut g = self.inner.lock().unwrap();
+            if let Some(w) = g.snap.devices[0].wifi.as_mut() {
+                w.active_ap = None;
+            }
+        }
+        /// Keep `active_ap` path set, but omit its AP entry from `aps`.
+        pub fn drop_active_ap_from_list(&self) {
+            let mut g = self.inner.lock().unwrap();
+            if let Some(w) = g.snap.devices[0].wifi.as_mut() {
+                if let Some(active_path) = w.active_ap.clone() {
+                    w.aps.retain(|a| a.path != active_path);
                 }
             }
         }
@@ -879,7 +967,7 @@ pub mod fake {
                 global_current: g.global_current,
             })
         }
-        fn applied_dns(&self, iface: &str) -> NetResult<DnsSettings> {
+        fn applied_dns(&self, iface: &str) -> NetResult<AppliedDns> {
             let mut g = self.inner.lock().unwrap();
             g.calls.push(format!("applied_dns {iface}"));
             Ok(g.applied.clone())
@@ -908,8 +996,9 @@ pub mod fake {
             }
             let uuid = g.snap.devices[0].active.as_ref().map(|a| a.uuid.clone());
             if let Some(u) = uuid {
-                g.applied = g.profiles.iter().find(|p| p.uuid == u).unwrap().dns.clone();
-                g.link_servers = servers_of(&g.applied, &g.dhcp);
+                let dns = g.profiles.iter().find(|p| p.uuid == u).unwrap().dns.clone();
+                g.applied = AppliedDns::from_settings(dns);
+                g.link_servers = servers_of(&g.applied.settings, &g.dhcp);
             }
             Ok(())
         }
@@ -929,11 +1018,13 @@ pub mod fake {
             if let Some(e) = g.reapply_error.clone() {
                 return Err(e);
             }
-            g.applied.v4_dns = dns.ipv4_addrs();
-            g.applied.v4_ignore_auto = true;
-            g.applied.v6_ignore_auto = true;
-            g.applied.v6_dns.clear();
-            g.link_servers = servers_of(&g.applied, &g.dhcp);
+            g.applied.settings.v4_dns = dns.ipv4_addrs();
+            g.applied.settings.v4_ignore_auto = true;
+            g.applied.settings.v6_ignore_auto = true;
+            g.applied.settings.v6_dns.clear();
+            g.applied.v4_servers = dns.servers.clone();
+            g.applied.dns_over_tls_strict = dns.dns_over_tls;
+            g.link_servers = servers_of(&g.applied.settings, &g.dhcp);
             Ok(())
         }
         fn request_scan(&self, iface: &str) -> NetResult<()> {
@@ -1039,7 +1130,7 @@ impl<T: NetBackend + Sync> NetBackend for std::sync::Arc<T> {
     fn resolver(&self, w: &[(u32, String)]) -> NetResult<ResolverSnapshot> {
         (**self).resolver(w)
     }
-    fn applied_dns(&self, iface: &str) -> NetResult<DnsSettings> {
+    fn applied_dns(&self, iface: &str) -> NetResult<AppliedDns> {
         (**self).applied_dns(iface)
     }
     fn set_profile_dns(&self, uuid: &str, dns: &DnsSettings) -> NetResult<()> {

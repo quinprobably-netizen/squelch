@@ -12,6 +12,17 @@ plugin_dir="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/qqq.squelch"
 bin_dir="$HOME/.local/bin"
 cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/squelch"
 
+if [[ -L "$plugin_dir" ]]; then
+  target="$(readlink "$plugin_dir" 2>/dev/null || true)"
+  echo "install.sh: refusing to deploy because $plugin_dir is a symlink${target:+ (-> $target)}; remove the symlink first so the target is not modified" >&2
+  exit 1
+fi
+
+if [[ -e "$plugin_dir" && ! -d "$plugin_dir" ]]; then
+  echo "install.sh: refusing to deploy because $plugin_dir exists and is not a directory" >&2
+  exit 1
+fi
+
 if [[ -e "$plugin_dir" ]] && [[ "$(realpath "$plugin_dir")" == "$here" ]]; then
   echo "install.sh: refusing to deploy from inside the live plugin folder ($plugin_dir); run from a source checkout (e.g. ~/Work/squelch)" >&2
   exit 1
@@ -85,6 +96,10 @@ echo "Installed $bin_dir/squelch"
 
 # Replace the live plugin folder with the validated thin bundle, pruning any
 # stale source/build/test/git files left from earlier full-repo checkouts.
+if [[ -L "$plugin_dir" ]]; then
+  echo "install.sh: refusing to deploy because $plugin_dir became a symlink" >&2
+  exit 1
+fi
 mkdir -p "$plugin_dir"
 rsync -rt --delete --force "$stage/" "$plugin_dir/"
 omarchy plugin validate "$plugin_dir"
