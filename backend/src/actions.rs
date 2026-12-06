@@ -1459,8 +1459,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let be = FakeNet::live_machine();
         let cfg = fake_cfg();
-        be.reapply_runtime_dns("wlp7s0", &["192.168.1.1".parse().unwrap()])
-            .unwrap();
+        be.reapply_runtime_dns(
+            "wlp7s0",
+            &RuntimeDns::plain(&["192.168.1.1".parse().unwrap()]),
+        )
+        .unwrap();
         let before = be.writes();
         let r = dns_pihole(&ctx(&be, &cfg, dir.path()), false).unwrap();
         assert_eq!(r["profileChanged"], false);

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Runs the Qt Quick Test cases offscreen:
+#   tools/qmltest                          every tests/qml/tst_*.qml
+#   tools/qmltest tests/qml/tst_x.qml      one file
+# Fails when a test fails and also when anything logged a warning or an
+# error (a QML binding error, a console.warn or console.error, a type that
+# did not load), passing or not.
+set -u
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+input="${1:-$root/tests/qml}"
+
+out="$(QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_SCALE_FACTOR=1 \
+       QML_XHR_ALLOW_FILE_READ=1 \
+       /usr/lib/qt6/bin/qmltestrunner -platform offscreen -import "$root/tools/harness/imports" -input "$input" 2>&1)"
+code=$?
+printf '%s\n' "$out"
+
+if grep -qE '^(QWARN|QCRITICAL)' <<<"$out"; then
+  echo "qmltest: FAILED, warnings or errors were logged (the QWARN and QCRITICAL lines above)" >&2
+  exit 1
+fi
+exit "$code"

@@ -289,7 +289,7 @@ subtracts it from `today` and from each `history` bucket.
     "leaks": [
       { "kind": "link|profile|ipv6-ra", "where": "Wired connection 1", "uuid": "…", "detail": "uses router DNS (automatic)" }
     ],
-    "failover": { "enabled": true, "fallback": "router|quad9|cloudflare", "active": false, "since": 0, "reason": "" },
+    "failover": { "enabled": true, "fallback": "quad9|cloudflare|router", "active": false, "since": 0, "reason": "" },
     "manualOverride": false,
     "bypassed": false,
     "resolvedFallback": ""
@@ -305,6 +305,7 @@ subtracts it from `today` and from each `history` bucket.
     "api": "ok|auth|tls|unreachable|unconfigured",
     "health": "ok|degraded|unreachable|unknown",
     "healthReason": "",
+    "tlsMismatch": false,
     "canaryBlocked": true,
     "today": { "total": 1204, "blocked": 164, "percent": 13.6, "selfQueries": 14 },
     "history": [{ "t": 1794034800, "total": 40, "blocked": 6 }],
@@ -628,7 +629,7 @@ Field rules:
 | `squelch dns auto` | Clears the active profile to automatic (the saved previous settings are restored only when they were automatic). Active profile only. Same confirm and no-op rules. Records Automatic as the user's choice for this profile (also on a no-op tap), before touching the profile. |
 | `squelch dns pin <uuid> [<uuid>...]` | Applies the Pi-hole settings to inactive saved profiles, e.g. Wired connection 1. Saves undo state. No Reapply. With one uuid the result is as for `dns pihole` (the active profile is pinned the same way as `dns pihole`); with several each is pinned independently and the result is `{"ok":true,"results":[{uuid,…}],"verifiedVia":…}`, or `{"ok":false,"error":"partial","results":[…]}` if any refused. |
 | `squelch pihole pause [secs=300]` / `resume` | `POST /api/dns/blocking {"blocking":false,"timer":secs}` / `{"blocking":true,"timer":null}` |
-| `squelch pihole setup [addr]` | Interactive only (run from a terminal). With no address it asks "Pi-hole address:"; an address is never taken from network detection. Takes the web password at a no-echo prompt.<br>• Fetches the TLS cert and prints its SHA-256 for the user to accept (TOFU). On a re-setup it loads the pinned certificate for that address; if the new one differs it prints a loud `CERTIFICATE CHANGED (was …, now …)` and requires the word `yes` to be typed before the password is sent.<br>• Reads the existing `app_pwhash` first; if that cannot be read (or is not understood) setup stops before changing anything, so a later rollback can never write an empty hash over a real one.<br>• Warns if an app password already exists, because `app_pwhash` replaces it.<br>• Creates the app password (`GET /api/auth/app`, then `PATCH /api/config` with `{"config":{"webserver":{"api":{"app_pwhash":…}}}}`) and stores it with `secret-tool store` (secret on stdin; attributes `service squelch`, `pihole <addr>`). Creating it ends the setup session, so setup logs in again.<br>• Adds `qnet-canary.invalid` to the exact deny list (`POST /api/domains/deny/exact`, comment "squelch canary"), best effort.<br>• Writes the config. |
+| `squelch pihole setup [addr]` | Interactive only (run from a terminal). With no address it asks "Pi-hole address:"; an address is never taken from network detection. Takes the web password at a no-echo prompt.<br>• Fetches the TLS cert and prints its SHA-256 for the user to accept (TOFU). On a re-setup it loads the pinned certificate for that address; if the new one differs it prints a loud `CERTIFICATE CHANGED (was …, now …)` and requires the word `yes` to be typed before the password is sent.<br>• Reads the existing `app_pwhash` first; if that cannot be read (or is not understood) setup stops before changing anything, so a later rollback can never write an empty hash over a real one.<br>• Warns if an app password already exists, because `app_pwhash` replaces it.<br>• Creates the app password (`GET /api/auth/app`), persists the candidate in a pending keyring slot (`service squelch-pending`, `pihole <addr>`) **before** sending `PATCH /api/config` (`{"config":{"webserver":{"api":{"app_pwhash":…}}}}`), reconciles lost/ambiguous responses by verifying whether the new or prior credential authenticates, promotes the verified secret to the primary keyring slot (`service squelch`, `pihole <addr>`), and clears the pending slot only after verification. Creating it ends the setup session, so setup logs in again.<br>• Adds `qnet-canary.invalid` to the exact deny list (`POST /api/domains/deny/exact`, comment "squelch canary"), best effort.<br>• Writes the config. |
 | `squelch wifi connect <ap-path>` | Passphrase on stdin; empty means an open or known network. Known: `ActivateConnection` of the matching profile. Unknown: `AddAndActivateConnection` with the secret in the settings dict. **Enterprise (802.1X) is refused** with `"error":"enterprise"`; the panel then opens `nmtui` in a terminal. squelch never creates an EAP profile. |
 | `squelch wifi down`, `squelch wifi forget <uuid>` | NM D-Bus |
 | `squelch wifi scan [--if-stale <secs>]` | `RequestScan`, but never closer than 15 s to **either** NM's `LastScan` or squelch's own last request (`$XDG_RUNTIME_DIR/squelch/scan`). Too soon: `{"ok":false,"error":"too-soon","retryInS":N}`. With `--if-stale`, a scan is requested only if both clocks are older than `<secs>`; otherwise `{"ok":true,"skipped":true,"lastScanAgeS":N}` (N = the younger of the two) and nothing is done. The 15 s rule still applies after that check. The panel calls `squelch wifi scan --if-stale 60` when the Wi-Fi view opens. |
@@ -673,12 +674,14 @@ The `watchdog` verbs share these rules:
   - the link is up (NM device state ACTIVATED) and has been the same
     connection for 10 s;
   - the gateway answers the same DNS probe;
-  - the Pi-hole's pinned web API does **not** answer (when the canary is
-    unanswered). A completed pinned handshake means the host is alive, so the
-    DNS silence is packet loss or spoofing, not an outage, and squelch does not
-    fail over; a different certificate does not count as the Pi-hole being
-    dead either. (This check is not made when the canary is answered but
-    upstream resolution fails: then the web API being up is expected.)
+  - the Pi-hole's pinned web API does **not** answer with the pinned
+    certificate (when the canary is unanswered). Only a completed pinned TLS
+    handshake (`ApiLiveness::Alive`) proves the host is alive and vetoes
+    failover. A different certificate (`ApiLiveness::Mismatch`) does **not**
+    veto failover: it is surfaced separately via `pihole.tlsMismatch` and
+    `healthReason` / `failover.reason`. (This check is not made when the canary
+    is answered but upstream resolution fails: then the web API being up is
+    expected.)
   - the hold-down after the last recovery has passed (see below).
 
   A dead Wi-Fi card is not a Pi-hole outage, so in that case squelch does
@@ -688,22 +691,24 @@ The `watchdog` verbs share these rules:
     then `Device.Reapply` with them. The saved profile is never written, so a
     crash can never leave you stranded on the fallback.
   - Keep `ipv6.ignore-auto-dns=yes`.
-  - The fallback server is `router` (the gateway), `quad9` or `cloudflare`.
-    `router` is used only if the router is verifiably the one the profile was
-    pinned on: the gateway's **IP and MAC** (from `/proc/net/arp`) both match
-    what `prev-dns/<uuid>.json` holds, **and** the router does not itself
-    answer the canary with `0.0.0.0` (that means it forwards to the Pi-hole).
-    Otherwise quad9 is used and `failover.reason` says why. The record is made
-    by `dns pihole`, or learned once from a healthy pinned profile, but only
-    after the Pi-hole's pinned web API has answered on that link; a record for
-    a different router is never overwritten by the learning.
+  - The default fallback is **`quad9`** over strict DNS-over-TLS
+    (`9.9.9.9#dns.quad9.net`, `149.112.112.112#dns.quad9.net` with
+    `connection.dns-over-tls=yes`); `cloudflare` uses strict DoT
+    (`1.1.1.1#cloudflare-dns.com`, `1.0.0.1#cloudflare-dns.com`) as well.
+    Unauthenticated `router` DNS is opt-in only and requires explicit user
+    consent (`allow_unauthenticated_router = true` under `[failover]`). Even
+    with explicit opt-in, gateway IP and MAC are treated strictly as hints
+    (never proof of network identity): router fallback is refused on open
+    Wi-Fi networks, when the gateway IP/MAC hint differs or is unknown, or when
+    the router forwards to the Pi-hole, falling back to authenticated `quad9`
+    DoT with `failover.reason` explaining why.
   - A DNS change is made under the DNS lock (see above); if it is held the
     attempt is retried after the cool-down.
   - The engaged interface and connection are remembered; recovery and exit
     restore **that** link even if the primary link has since changed. If the
     engaged link itself goes away the failover state is simply dropped (a new
     activation loads the saved profile).
-  - Set `failover.active`, and send `notify-send "Pi-hole unreachable" "Using <fallback> DNS"`.
+  - Set `failover.active`, and send `notify-send "Pi-hole unreachable" "Using <fallback> DNS (DoT)"` (or `"Using router DNS"` for opt-in router fallback).
 - **Recovery:** 3 consecutive good probes (canary answered and upstream
   working) sent straight to the Pi-hole, then Reapply the saved profile and
   notify.
@@ -1058,7 +1063,8 @@ tls_sha256 = "71:C7:…"        # pinned at setup
 canary = "doubleclick.net"    # a real blocklisted name; used when qnet-canary.invalid is not on the deny list
 [failover]
 enabled = true
-fallback = "router"           # router | quad9 | cloudflare
+fallback = "quad9"            # quad9 | cloudflare | router (quad9/cloudflare enforce strict DoT)
+# allow_unauthenticated_router = false  # explicit opt-in required for router DNS
 ```
 
 With no config file, the Pi-hole features are off and the hero shows

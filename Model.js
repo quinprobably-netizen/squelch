@@ -413,7 +413,7 @@ function normalizeState(raw) {
       modeSource: oneOf(d.modeSource, ["profile", "runtime-failover"], "profile"),
       servers: servers, leaks: leaks,
       failover: {
-        enabled: f.enabled === true, fallback: oneOf(f.fallback, ["router", "quad9", "cloudflare"], "router"),
+        enabled: f.enabled === true, fallback: oneOf(f.fallback, ["router", "quad9", "cloudflare"], "quad9"),
         active: f.active === true, since: Math.max(0, num(f.since, 0)), reason: clean(f.reason, 80)
       },
       manualOverride: d.manualOverride === true,
@@ -423,6 +423,7 @@ function normalizeState(raw) {
     pihole: {
       configured: p.configured === true, address: addr(p.address), adminUrl: safeUrl(p.adminUrl),
       detected: addr(p.detected), reachable: reachable, health: health,
+      tlsMismatch: p.tlsMismatch === true,
       canaryBlocked: typeof p.canaryBlocked === "boolean" ? p.canaryBlocked : null,
       healthReason: clean(p.healthReason, 80),
       upstreams: upstreams, answeredBy: answeredBy,
@@ -772,7 +773,7 @@ function heroState(v, nowS) {
   var probesFailing = !!lastProbe && !lastProbe.ok
   out.latencyMs = p.reachable ? p.latencyMs : null
   out.latencyBad = out.latencyMs !== null && out.latencyMs > LATENCY_BAD_MS || (p.reachable && probesFailing)
-  out.apiIssue = p.reachable && apiBad && p.api !== "unconfigured" ? p.api : ""
+  out.apiIssue = p.tlsMismatch ? "tls" : (p.reachable && apiBad && p.api !== "unconfigured" ? p.api : "")
   out.frozen = !p.reachable || apiBad
   out.desaturated = out.frozen || d.mode !== "pihole"
   if (p.reachable && p.api === "auth") out.action = "signin"
@@ -795,14 +796,15 @@ function heroState(v, nowS) {
   }
   if (d.mode === "fallback" || d.failover.active) {
     out.kind = "fallback"; out.tone = "warning"; out.fallback = d.failover.fallback
-    out.sinceS = d.failover.since; out.latencyMs = null; out.latencyBad = false; out.apiIssue = ""
+    out.sinceS = d.failover.since; out.latencyMs = null; out.latencyBad = false
+    out.apiIssue = p.tlsMismatch ? "tls" : ""
     out.frozen = true; out.desaturated = true; out.action = ""
     return out
   }
   if (d.mode === "pihole") {
     if (!p.reachable) {
       out.kind = "unreachable"; out.tone = "urgent"; out.noAnswer = true; out.via = p.address || out.via
-      out.latencyBad = false; out.apiIssue = ""; out.failoverIn = failoverIn(v, nowS); out.action = ""
+      out.latencyBad = false; out.apiIssue = p.tlsMismatch ? "tls" : ""; out.failoverIn = failoverIn(v, nowS); out.action = ""
       return out
     }
     out.blocking = blockingWord(v)

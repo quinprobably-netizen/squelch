@@ -291,6 +291,68 @@ impl DnsSettings {
     }
 }
 
+/// One IPv4 runtime DNS server, optionally with a DNS-over-TLS server name
+/// (SNI / certificate hostname, written as `ip#hostname` into NM's `dns-data`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeDnsServer {
+    pub addr: Ipv4Addr,
+    pub tls_name: Option<String>,
+}
+
+impl RuntimeDnsServer {
+    pub fn plain(addr: Ipv4Addr) -> Self {
+        Self {
+            addr,
+            tls_name: None,
+        }
+    }
+
+    pub fn dot(addr: Ipv4Addr, tls_name: impl Into<String>) -> Self {
+        Self {
+            addr,
+            tls_name: Some(tls_name.into()),
+        }
+    }
+
+    pub fn dns_data_entry(&self) -> String {
+        match &self.tls_name {
+            Some(name) if !name.is_empty() => format!("{}#{name}", self.addr),
+            _ => self.addr.to_string(),
+        }
+    }
+}
+
+/// Runtime-only DNS override applied to a device via `Device.Reapply`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeDns {
+    pub servers: Vec<RuntimeDnsServer>,
+    /// Require strict DNS-over-TLS (`connection.dns-over-tls = 2`, no
+    /// plaintext downgrade) in NetworkManager / systemd-resolved.
+    pub dns_over_tls: bool,
+}
+
+impl RuntimeDns {
+    pub fn plain(servers: &[Ipv4Addr]) -> Self {
+        Self {
+            servers: servers.iter().copied().map(RuntimeDnsServer::plain).collect(),
+            dns_over_tls: false,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.servers.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn ipv4_addrs(&self) -> Vec<Ipv4Addr> {
+        self.servers.iter().map(|s| s.addr).collect()
+    }
+
+    pub fn dns_data_entries(&self) -> Vec<String> {
+        self.servers.iter().map(|s| s.dns_data_entry()).collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     pub path: String,
@@ -403,9 +465,10 @@ pub trait NetBackend: Send {
     fn set_profile_dns(&self, uuid: &str, dns: &DnsSettings) -> NetResult<()>;
     /// `Device.Reapply` of the saved profile.
     fn reapply_saved(&self, iface: &str) -> NetResult<()>;
-    /// `Device.Reapply` with the applied connection's IPv4 DNS replaced by
-    /// `servers` (runtime only; the saved profile is not touched).
-    fn reapply_runtime_dns(&self, iface: &str, servers: &[Ipv4Addr]) -> NetResult<()>;
+    /// `Device.Reapply` with the applied connection's IPv4 DNS (and optional
+    /// strict DNS-over-TLS) replaced by `dns` (runtime only; the saved profile
+    /// is not touched).
+    fn reapply_runtime_dns(&self, iface: &str, dns: &RuntimeDns) -> NetResult<()>;
     fn request_scan(&self, iface: &str) -> NetResult<()>;
     fn set_wifi_enabled(&self, on: bool) -> NetResult<()>;
     fn disconnect(&self, iface: &str) -> NetResult<()>;
@@ -716,6 +779,20 @@ pub mod fake {
         pub fn set_gateway(&self, gw: Option<std::net::Ipv4Addr>) {
             self.inner.lock().unwrap().snap.devices[0].gateway = gw;
         }
+        /// Change the active Wi-Fi AP's security flags (e.g. simulate a rogue
+        /// open AP matching a saved open SSID).
+        pub fn set_active_ap_open(&self) {
+            let mut g = self.inner.lock().unwrap();
+            if let Some(w) = g.snap.devices[0].wifi.as_mut() {
+                if let Some(active_path) = w.active_ap.clone() {
+                    if let Some(ap) = w.aps.iter_mut().find(|a| a.path == active_path) {
+                        ap.flags = 0;
+                        ap.wpa = 0;
+                        ap.rsn = 0;
+                    }
+                }
+            }
+        }
         pub fn link_servers(&self) -> Vec<IpAddr> {
             self.inner.lock().unwrap().link_servers.clone()
         }
@@ -836,25 +913,23 @@ pub mod fake {
             }
             Ok(())
         }
-        fn reapply_runtime_dns(
-            &self,
-            iface: &str,
-            servers: &[std::net::Ipv4Addr],
-        ) -> NetResult<()> {
+        fn reapply_runtime_dns(&self, iface: &str, dns: &RuntimeDns) -> NetResult<()> {
             let mut g = self.inner.lock().unwrap();
-            g.calls.push(format!(
-                "reapply_runtime_dns {iface} {}",
-                servers
+            let desc = if dns.dns_over_tls {
+                format!("dot {}", dns.dns_data_entries().join(","))
+            } else {
+                dns.ipv4_addrs()
                     .iter()
                     .map(|s| s.to_string())
                     .collect::<Vec<_>>()
                     .join(",")
-            ));
+            };
+            g.calls.push(format!("reapply_runtime_dns {iface} {desc}"));
             g.writes += 1;
             if let Some(e) = g.reapply_error.clone() {
                 return Err(e);
             }
-            g.applied.v4_dns = servers.to_vec();
+            g.applied.v4_dns = dns.ipv4_addrs();
             g.applied.v4_ignore_auto = true;
             g.applied.v6_ignore_auto = true;
             g.applied.v6_dns.clear();
@@ -973,8 +1048,8 @@ impl<T: NetBackend + Sync> NetBackend for std::sync::Arc<T> {
     fn reapply_saved(&self, iface: &str) -> NetResult<()> {
         (**self).reapply_saved(iface)
     }
-    fn reapply_runtime_dns(&self, iface: &str, servers: &[Ipv4Addr]) -> NetResult<()> {
-        (**self).reapply_runtime_dns(iface, servers)
+    fn reapply_runtime_dns(&self, iface: &str, dns: &RuntimeDns) -> NetResult<()> {
+        (**self).reapply_runtime_dns(iface, dns)
     }
     fn request_scan(&self, iface: &str) -> NetResult<()> {
         (**self).request_scan(iface)

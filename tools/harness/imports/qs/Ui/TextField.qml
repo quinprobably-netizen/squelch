@@ -24,7 +24,7 @@ TextField {
   passwordCharacter: "●"
   font.family: Style.font.family
   font.pixelSize: Style.font.body
-  font.letterSpacing: _masked && text.length > 0 ? Math.round(font.pixelSize * 0.25) : 0
+  font.letterSpacing: _masked && text.length > 0 ? Math.round(Style.font.body * 0.25) : 0
   color: foreground
   placeholderTextColor: Qt.darker(foreground, 1.6)
 

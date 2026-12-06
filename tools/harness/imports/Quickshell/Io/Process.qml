@@ -11,31 +11,62 @@ QtObject {
 
   property var command: []
   property bool running: false
+  property bool hasStarted: false
   property bool stdinEnabled: false
   property var stdout: null
   property var stderr: null
+  property var writes: []
+  property var signals: []
 
   signal started()
   signal exited(int exitCode, int exitStatus)
 
-  // What SquelchService sends the watcher ("open", "closed", "refresh") has no
-  // effect here.
-  function write(data) { }
-  function signal(sig) { }
+  function write(data) {
+    writes = writes.concat([String(data)])
+    if (isWatch) Harness.watchWrites = Harness.watchWrites.concat([String(data)])
+  }
+  function signal(sig) {
+    signals = signals.concat([sig])
+  }
+
+  function say(line) {
+    if (stdout && stdout.feed) stdout.feed(String(line) + "\n")
+  }
+
+  function complete(code, outText) {
+    if (stdout && stdout.feed) stdout.feed(outText === undefined ? "" : String(outText))
+    hasStarted = false
+    running = false
+    exited(code === undefined ? 0 : code, 0)
+  }
 
   readonly property bool isWatch: command.length === 2 && command[1] === "watch"
 
-  onRunningChanged: if (running) Qt.callLater(p.begin)
+  Component.onCompleted: Harness.registerProc(p)
+  Component.onDestruction: Harness.unregisterProc(p)
+
+  onRunningChanged: {
+    if (running) {
+      hasStarted = false
+      Qt.callLater(p.begin)
+    } else {
+      hasStarted = false
+    }
+  }
 
   function begin() {
     if (!running) return
+    Harness.started = Harness.started.concat([command.slice ? command.slice() : command])
     started()
+    hasStarted = true
+    if (Harness.manualProcesses) return
     if (isWatch) {
       if (stdout && stdout.feed) stdout.feed(Harness.stateLine() + "\n")
       return
     }
     console.log("shot: run " + JSON.stringify(command))
     if (stdout && stdout.feed) stdout.feed("{\"ok\":true}")
+    hasStarted = false
     running = false
     exited(0, 0)
   }

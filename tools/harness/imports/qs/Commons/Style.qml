@@ -7,7 +7,7 @@ import qs.Commons as Commons
 // route's flow stands still, as the panel draws it with animations off.
 QtObject {
   readonly property int cornerRadius: 6
-  readonly property bool reduceMotion: true
+  property bool reduceMotion: true
   readonly property var easeOut: [0.23, 1.0, 0.32, 1.0, 1.0, 1.0]
 
   function spaceReal(px) { return Math.max(0, Number(px) || 0) }

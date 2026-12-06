@@ -21,6 +21,36 @@ QtObject {
   // The card (the KeyboardPanel stub's surface), for Shot.qml to size the page.
   property Item card: null
 
+  // In qmltestrunner (no `-- <fixture>` arg), processes are driven manually
+  // by the tests via Process.say() / Process.finish() instead of auto-playing
+  // a fixture or auto-returning {"ok":true}.
+  property bool manualProcesses: fixturePath === ""
+  property var procs: []
+  property var started: []
+  property var detached: []
+  property var watchWrites: []
+  property int nextSeq: 1000
+
+  function registerProc(p) {
+    if (procs.indexOf(p) < 0) procs = procs.concat([p])
+  }
+  function unregisterProc(p) {
+    procs = procs.filter(function(x) { return x !== p })
+  }
+  function watchProc() {
+    for (var i = 0; i < procs.length; i++) if (procs[i].isWatch && procs[i].running) return procs[i]
+    return null
+  }
+  function activeAction() {
+    for (var i = 0; i < procs.length; i++) if (!procs[i].isWatch && procs[i].running && procs[i].hasStarted) return procs[i]
+    return null
+  }
+  function clearLogs() {
+    started = []
+    detached = []
+    watchWrites = []
+  }
+
   // The 1x clock the fixtures were written for (tests/helpers.js NOW_S).
   readonly property real fixtureNowS: 1794122700
 
@@ -60,12 +90,31 @@ QtObject {
     return node
   }
 
+  function loadFixture(path) {
+    var clean = String(path).replace(/^file:\/\//, "")
+    var state = JSON.parse(readFile(clean))
+    var delta = Math.floor(Date.now() / 1000) - fixtureNowS
+    return shifted(state, "", delta)
+  }
+
+  function pushState(obj) {
+    var w = watchProc()
+    if (!w) throw new Error("Harness.pushState: no running watch process")
+    obj.seq = nextSeq++
+    w.say(JSON.stringify(obj))
+    return obj
+  }
+
+  function pushFixture(path, mutate) {
+    var obj = loadFixture(path)
+    if (typeof mutate === "function") mutate(obj)
+    return pushState(obj)
+  }
+
   // The fixture as the one stdout line `squelch watch` would send, its times
   // moved by (now - fixtureNowS) so ages and countdowns read as when the
   // fixture was made.
   function stateLine() {
-    var state = JSON.parse(readFile(fixturePath))
-    var delta = Math.floor(Date.now() / 1000) - fixtureNowS
-    return JSON.stringify(shifted(state, "", delta))
+    return JSON.stringify(loadFixture(fixturePath))
   }
 }

@@ -99,6 +99,11 @@ Column {
     value: page.hub.view.dns.failover.reason
     valueColor: page.hub.dim
   }
+  InfoRow {
+    name: page.hub.strings.t("failover.tls")
+    value: page.hub.view.pihole.tlsMismatch ? page.hub.strings.t("hero.api.tls") : ""
+    valueColor: page.hub.urgent
+  }
 
   Item {
     visible: page.hub.view.pihole.configured && page.hub.view.pihole.adminUrl !== ""

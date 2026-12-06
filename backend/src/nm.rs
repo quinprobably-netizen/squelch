@@ -589,6 +589,44 @@ pub fn apply_dns_settings(s: &mut Settings, dns: &DnsSettings) {
     }
 }
 
+/// NM's `NM_SETTING_CONNECTION_DNS_OVER_TLS_YES`: require strict DNS-over-TLS
+/// with certificate/SNI verification and no downgrade to plaintext.
+pub const NM_DNS_OVER_TLS_YES: i32 = 2;
+
+/// Write a runtime failover DNS override into a NetworkManager settings dict.
+/// When `rt.dns_over_tls` is true, writes `ipv4.dns-data` with `#hostname` SNI
+/// specs (dropping legacy `ipv4.dns`) and sets `connection.dns-over-tls = 2`
+/// (`yes`) so systemd-resolved authenticates the fallback resolver over TLS.
+pub fn apply_runtime_dns(s: &mut Settings, rt: &RuntimeDns) {
+    {
+        let v4 = s.entry("ipv4".into()).or_default();
+        if rt.dns_over_tls || rt.servers.iter().any(|e| e.tls_name.is_some()) {
+            v4.insert("dns-data".into(), ov(rt.dns_data_entries()));
+            v4.remove("dns");
+        } else {
+            let raw: Vec<u32> = rt
+                .servers
+                .iter()
+                .map(|a| u32::from_ne_bytes(a.addr.octets()))
+                .collect();
+            v4.insert("dns".into(), ov(raw));
+            v4.remove("dns-data");
+        }
+        v4.insert("ignore-auto-dns".into(), ov(true));
+    }
+    {
+        let v6 = s.entry("ipv6".into()).or_default();
+        let empty: Vec<Vec<u8>> = Vec::new();
+        v6.insert("dns".into(), ov(empty));
+        v6.remove("dns-data");
+        v6.insert("ignore-auto-dns".into(), ov(true));
+    }
+    if rt.dns_over_tls {
+        let conn = s.entry("connection".into()).or_default();
+        conn.insert("dns-over-tls".into(), ov(NM_DNS_OVER_TLS_YES));
+    }
+}
+
 pub fn parse_profile(path: &str, s: &Settings) -> Option<Profile> {
     let c = section_dict(s, "connection")?;
     let uuid = d_string(c, "uuid")?;
@@ -924,7 +962,7 @@ impl NetBackend for DbusBackend {
         .map(|_| ())
     }
 
-    fn reapply_runtime_dns(&self, iface: &str, servers: &[Ipv4Addr]) -> NetResult<()> {
+    fn reapply_runtime_dns(&self, iface: &str, rt: &RuntimeDns) -> NetResult<()> {
         let dev = self.device_by_iface(iface)?;
         let m = self.call(
             NM,
@@ -937,12 +975,7 @@ impl NetBackend for DbusBackend {
             .body()
             .deserialize()
             .map_err(|e| NetError::Bus(e.to_string()))?;
-        let mut dns = parse_dns_settings(&settings);
-        dns.v4_dns = servers.to_vec();
-        dns.v4_ignore_auto = true;
-        dns.v6_ignore_auto = true;
-        dns.v6_dns.clear();
-        apply_dns_settings(&mut settings, &dns);
+        apply_runtime_dns(&mut settings, rt);
         self.call(
             NM,
             &dev,
@@ -1441,6 +1474,46 @@ mod tests {
             activation_error(None),
             NetError::Activation { auth: false, .. }
         ));
+    }
+
+    #[test]
+    fn apply_runtime_dns_enforces_strict_dot_and_sni_for_encrypted_fallback() {
+        let mut s = sample_settings();
+        let rt = RuntimeDns {
+            servers: vec![
+                RuntimeDnsServer::dot(Ipv4Addr::new(9, 9, 9, 9), "dns.quad9.net"),
+                RuntimeDnsServer::dot(Ipv4Addr::new(149, 112, 112, 112), "dns.quad9.net"),
+            ],
+            dns_over_tls: true,
+        };
+        apply_runtime_dns(&mut s, &rt);
+        assert!(
+            !s["ipv4"].contains_key("dns"),
+            "legacy dns dropped when dns-data carries DoT SNI"
+        );
+        let dot = s["connection"]
+            .get("dns-over-tls")
+            .and_then(|v| as_i32(v));
+        assert_eq!(dot, Some(NM_DNS_OVER_TLS_YES));
+        let parsed = parse_dns_settings(&s);
+        assert_eq!(
+            parsed.v4_dns,
+            vec![Ipv4Addr::new(9, 9, 9, 9), Ipv4Addr::new(149, 112, 112, 112)]
+        );
+        assert!(parsed.v4_ignore_auto && parsed.v6_ignore_auto);
+        assert!(parsed.v6_dns.is_empty());
+    }
+
+    #[test]
+    fn apply_runtime_dns_plain_leaves_dot_off() {
+        let mut s = sample_settings();
+        let rt = RuntimeDns::plain(&[Ipv4Addr::new(192, 168, 1, 1)]);
+        apply_runtime_dns(&mut s, &rt);
+        assert!(!s["ipv4"].contains_key("dns-data"));
+        assert!(!s["connection"].contains_key("dns-over-tls"));
+        let parsed = parse_dns_settings(&s);
+        assert_eq!(parsed.v4_dns, vec![Ipv4Addr::new(192, 168, 1, 1)]);
+        assert!(parsed.v4_ignore_auto && parsed.v6_ignore_auto);
     }
 
     #[test]

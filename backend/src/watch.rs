@@ -789,7 +789,7 @@ impl Watch {
             eligible: self.eligible(),
             pihole_ok: healthy,
             gateway_ok: r.gateway,
-            api_alive: self.api_state.is_some_and(|a| a.answered()),
+            api_alive: self.api_state.is_some_and(ApiLiveness::is_alive),
         };
         match self.fo.observe(&obs) {
             Decision::Idle => {}
@@ -856,44 +856,96 @@ impl Watch {
         }
     }
 
-    /// Servers for the fallback, and the reason to show. `router` is used
-    /// only if this is verifiably the router the profile was pinned on (IP
-    /// and MAC both match what was recorded) and that router does not simply
-    /// forward to the Pi-hole.
-    fn fallback_plan(
-        &self,
-        uuid: &str,
-        iface: &str,
-        gateway: Option<Ipv4Addr>,
-    ) -> (Fallback, Vec<Ipv4Addr>, String) {
+    /// True when `dev` is a Wi-Fi device currently associated with an open
+    /// (unencrypted, unauthenticated) access point.
+    fn active_wifi_is_open(dev: &Device) -> bool {
+        let Some(w) = &dev.wifi else {
+            return false;
+        };
+        let Some(active_path) = w.active_ap.as_ref() else {
+            return false;
+        };
+        w.aps
+            .iter()
+            .find(|ap| &ap.path == active_path)
+            .is_some_and(|ap| ap.security() == Security::Open)
+    }
+
+    fn with_mismatch_note(&self, mut reason: String) -> String {
+        if self.api_state.is_some_and(ApiLiveness::is_mismatch) {
+            reason.push_str("; web API presented a different certificate");
+        }
+        reason
+    }
+
+    /// Servers for the fallback, and the reason to show.
+    ///
+    /// Default fallback is authenticated DNS-over-TLS (`quad9` or `cloudflare`).
+    /// Unauthenticated `router` DNS is only permitted when explicitly opted in
+    /// (`failover.allow_unauthenticated_router = true`), the active Wi-Fi AP is
+    /// not open, the gateway IP/MAC hints match what was recorded, and the
+    /// router does not forward to the Pi-hole. Gateway IP and MAC are treated
+    /// strictly as hints, never as cryptographic proof of network identity.
+    fn fallback_plan(&self, uuid: &str, dev: &Device) -> (Fallback, RuntimeDns, String) {
         let want = self.cfg.failover.fallback;
         if want != Fallback::Router {
-            return (want, want.servers(gateway), "Pi-hole not answering".into());
+            return (
+                want,
+                want.runtime_dns(None),
+                self.with_mismatch_note("Pi-hole not answering".into()),
+            );
         }
+        if !self.cfg.failover.allow_unauthenticated_router {
+            return (
+                Fallback::Quad9,
+                Fallback::Quad9.runtime_dns(None),
+                self.with_mismatch_note(
+                    "Pi-hole not answering; router DNS requires explicit opt-in (failover.allow_unauthenticated_router = true), using quad9 DoT"
+                        .into(),
+                ),
+            );
+        }
+        if Self::active_wifi_is_open(dev) {
+            return (
+                Fallback::Quad9,
+                Fallback::Quad9.runtime_dns(None),
+                self.with_mismatch_note(
+                    "Pi-hole not answering; open Wi-Fi cannot authenticate router DNS, using quad9 DoT"
+                        .into(),
+                ),
+            );
+        }
+        let gateway = dev.gateway;
         let rec = actions::load_prev(&self.state_dir, uuid);
-        let mac_now = gateway.and_then(|g| (self.mac_lookup)(g, iface));
-        let same_router = gateway.is_some()
+        let mac_now = gateway.and_then(|g| (self.mac_lookup)(g, &dev.iface));
+        let same_router_hint = gateway.is_some()
             && rec.as_ref().and_then(|r| r.gateway_addr()) == gateway
             && mac_now.is_some()
             && rec.as_ref().and_then(|r| r.gateway_mac_addr()) == mac_now;
-        if !same_router {
+        if !same_router_hint {
             return (
                 Fallback::Quad9,
-                Fallback::Quad9.servers(None),
-                "Pi-hole not answering; this router is not the one the profile was pinned on (address or MAC differ or are unknown), using quad9".into(),
+                Fallback::Quad9.runtime_dns(None),
+                self.with_mismatch_note(
+                    "Pi-hole not answering; gateway IP/MAC hint differs or is unknown, using quad9 DoT"
+                        .into(),
+                ),
             );
         }
         if self.gateway_forwards {
             return (
                 Fallback::Quad9,
-                Fallback::Quad9.servers(None),
-                "Pi-hole not answering; the router forwards DNS to the Pi-hole, using quad9".into(),
+                Fallback::Quad9.runtime_dns(None),
+                self.with_mismatch_note(
+                    "Pi-hole not answering; the router forwards DNS to the Pi-hole, using quad9 DoT"
+                        .into(),
+                ),
             );
         }
         (
             Fallback::Router,
-            Fallback::Router.servers(gateway),
-            "Pi-hole not answering".into(),
+            Fallback::Router.runtime_dns(gateway),
+            self.with_mismatch_note("Pi-hole not answering".into()),
         )
     }
 
@@ -926,13 +978,13 @@ impl Watch {
             self.fo.engage_failed(now_ms);
             return;
         }
-        let (used, servers, reason) = self.fallback_plan(&uuid, &dev.iface, dev.gateway);
-        if servers.is_empty() {
+        let (used, runtime_dns, reason) = self.fallback_plan(&uuid, dev);
+        if runtime_dns.is_empty() {
             self.op_error = "failover: no gateway address for the router fallback".into();
             self.fo.engage_failed(now_ms);
             return;
         }
-        match self.be.reapply_runtime_dns(&dev.iface, &servers) {
+        match self.be.reapply_runtime_dns(&dev.iface, &runtime_dns) {
             Ok(()) => {
                 self.op_error.clear();
                 self.fo.engaged(util::unix_secs(), &reason);
@@ -941,10 +993,12 @@ impl Watch {
                     uuid,
                 });
                 self.fallback_in_use = Some(used);
-                (self.notify)(
-                    "Pi-hole unreachable",
-                    &format!("Using {} DNS", used.as_str()),
-                );
+                let note_body = if used.is_encrypted() {
+                    format!("Using {} DNS (DoT)", used.as_str())
+                } else {
+                    format!("Using {} DNS", used.as_str())
+                };
+                (self.notify)("Pi-hole unreachable", &note_body);
                 self.resolver_due_ms = now_ms + RESOLVER_FOLLOWUP_MS;
             }
             Err(e) => {
@@ -1375,9 +1429,18 @@ mod tests {
         }
     }
 
+    const QUAD9_DOT_CALL: &str =
+        "reapply_runtime_dns wlp7s0 dot 9.9.9.9#dns.quad9.net,149.112.112.112#dns.quad9.net";
+
     fn rig() -> Rig {
+        rig_with(Some(config_text("enabled = true")), FakeNet::live_machine())
+    }
+
+    fn rig_optin_router() -> Rig {
         rig_with(
-            Some(config_text("enabled = true\nfallback = \"router\"")),
+            Some(config_text(
+                "enabled = true\nfallback = \"router\"\nallow_unauthenticated_router = true",
+            )),
             FakeNet::live_machine(),
         )
     }
@@ -1454,22 +1517,20 @@ mod tests {
         let mut r = rig();
         r.settle();
         r.fail3();
-        assert_eq!(
-            r.runtime_calls(),
-            vec!["reapply_runtime_dns wlp7s0 192.168.1.1"]
-        );
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
         assert!(r.w.failover_active());
         assert_eq!(
             r.notes.lock().unwrap().as_slice(),
             [(
                 "Pi-hole unreachable".to_string(),
-                "Using router DNS".to_string()
+                "Using quad9 DNS (DoT)".to_string()
             )]
         );
         r.w.process_dirty(r.t + 2_000);
         let st = r.w.state(false);
         assert_eq!(st.dns.mode, "fallback");
         assert_eq!(st.dns.mode_source, "runtime-failover");
+        assert_eq!(st.dns.failover.fallback, "quad9");
         assert!(st.dns.failover.active && st.dns.failover.enabled);
         assert!(st.dns.failover.since > 0);
         assert!(!st.dns.bypassed, "a failover is not a bypass");
@@ -1602,7 +1663,7 @@ mod tests {
     fn a_live_pinned_web_api_stops_an_unreachable_failover_until_it_goes_quiet_too() {
         let mut r = rig();
         r.settle();
-        // DNS silent for minutes, gateway fine, but the Pi-hole's API answers.
+        // DNS silent for minutes, gateway fine, but the Pi-hole's pinned API answers.
         for _ in 0..8 {
             r.t += 15_000;
             let mut rep = report(false, Some(true));
@@ -1611,34 +1672,98 @@ mod tests {
         }
         assert!(
             r.runtime_calls().is_empty(),
-            "host alive: packet loss or spoofing, not an outage"
+            "host alive with pinned cert: packet loss or spoofing, not an outage"
         );
         let st = r.w.state(false);
         assert_eq!(st.pihole.health, "unreachable");
+        assert!(!st.pihole.tls_mismatch);
         assert!(
             st.pihole.health_reason.contains("web API still does"),
             "{}",
             st.pihole.health_reason
         );
-        // A different certificate does not count as the Pi-hole being dead either.
-        r.t += 15_000;
-        let mut rep = report(false, Some(true));
-        rep.api = Some(ApiLiveness::Mismatch);
-        r.w.on_probe(rep, r.t);
-        assert!(r.runtime_calls().is_empty());
-        assert!(r
-            .w
-            .state(false)
-            .pihole
-            .health_reason
-            .contains("different certificate"));
         // Now the API is dead as well: fail over right away.
         r.t += 15_000;
         let mut rep = report(false, Some(true));
         rep.api = Some(ApiLiveness::Dead);
         r.w.on_probe(rep, r.t);
-        assert_eq!(r.runtime_calls().len(), 1);
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
         assert!(r.w.failover_active());
+        assert!(!r.w.state(false).pihole.tls_mismatch);
+    }
+
+    #[test]
+    fn tls_pin_mismatch_does_not_veto_failover_and_is_surfaced_separately() {
+        let mut r = rig();
+        r.settle();
+        // DNS probes fail for 30 s while something on the Pi-hole's IP answers
+        // HTTPS with a different (unpinned) certificate.
+        for _ in 0..2 {
+            r.t += 15_000;
+            let mut rep = report(false, Some(true));
+            rep.api = Some(ApiLiveness::Mismatch);
+            r.w.on_probe(rep, r.t);
+        }
+        assert!(r.runtime_calls().is_empty(), "30 s window not yet elapsed");
+        let mid = r.w.state(false);
+        assert!(mid.pihole.tls_mismatch, "surfaced before failover too");
+        assert!(mid.pihole.health_reason.contains("different certificate"));
+
+        // Third failing probe completes the 30 s window: Mismatch MUST NOT veto
+        // failover, and must remain surfaced separately on the resulting state.
+        r.t += 15_000;
+        let mut rep = report(false, Some(true));
+        rep.api = Some(ApiLiveness::Mismatch);
+        r.w.on_probe(rep, r.t);
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
+        assert!(r.w.failover_active());
+        let st = r.w.state(false);
+        assert!(st.pihole.tls_mismatch, "pin mismatch surfaced separately");
+        assert!(
+            st.pihole.health_reason.contains("different certificate"),
+            "{}",
+            st.pihole.health_reason
+        );
+        assert!(
+            st.dns.failover.reason.contains("different certificate"),
+            "{}",
+            st.dns.failover.reason
+        );
+        assert_eq!(st.dns.failover.fallback, "quad9");
+
+        // An Alive veto followed by a Mismatch also engages immediately once
+        // the failure window has elapsed.
+        let mut r2 = rig();
+        r2.settle();
+        for _ in 0..4 {
+            r2.t += 15_000;
+            let mut rep = report(false, Some(true));
+            rep.api = Some(ApiLiveness::Alive);
+            r2.w.on_probe(rep, r2.t);
+        }
+        assert!(r2.runtime_calls().is_empty());
+        r2.t += 15_000;
+        let mut rep = report(false, Some(true));
+        rep.api = Some(ApiLiveness::Mismatch);
+        r2.w.on_probe(rep, r2.t);
+        assert_eq!(r2.runtime_calls(), vec![QUAD9_DOT_CALL]);
+        assert!(r2.w.failover_active());
+        assert!(r2.w.state(false).pihole.tls_mismatch);
+    }
+
+    #[test]
+    fn non_pinned_other_api_response_does_not_veto_failover() {
+        let mut r = rig();
+        r.settle();
+        for _ in 0..3 {
+            r.t += 15_000;
+            let mut rep = report(false, Some(true));
+            rep.api = Some(ApiLiveness::Other);
+            r.w.on_probe(rep, r.t);
+        }
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
+        assert!(r.w.failover_active());
+        assert!(!r.w.state(false).pihole.tls_mismatch);
     }
 
     #[test]
@@ -1740,14 +1865,11 @@ mod tests {
 
     #[test]
     fn router_fallback_without_a_known_gateway_uses_quad9_not_nothing() {
-        let mut r = rig();
+        let mut r = rig_optin_router();
         r.settle();
         r.be.set_gateway(None);
         r.fail3();
-        assert_eq!(
-            r.runtime_calls(),
-            vec!["reapply_runtime_dns wlp7s0 9.9.9.9,149.112.112.112"]
-        );
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
     }
 
     #[test]
@@ -1758,16 +1880,106 @@ mod tests {
         );
         r.settle();
         r.fail3();
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
+        assert_eq!(r.notes.lock().unwrap()[0].1, "Using quad9 DNS (DoT)");
+    }
+
+    #[test]
+    fn cloudflare_fallback_uses_strict_dot() {
+        let mut r = rig_with(
+            Some(config_text("fallback = \"cloudflare\"")),
+            FakeNet::live_machine(),
+        );
+        r.settle();
+        r.fail3();
         assert_eq!(
             r.runtime_calls(),
-            vec!["reapply_runtime_dns wlp7s0 9.9.9.9,149.112.112.112"]
+            vec!["reapply_runtime_dns wlp7s0 dot 1.1.1.1#cloudflare-dns.com,1.0.0.1#cloudflare-dns.com"]
         );
-        assert_eq!(r.notes.lock().unwrap()[0].1, "Using quad9 DNS");
+        assert_eq!(r.notes.lock().unwrap()[0].1, "Using cloudflare DNS (DoT)");
+    }
+
+    #[test]
+    fn default_failover_never_installs_router_dns_even_on_spoofed_gateway_ip_and_mac() {
+        // Rogue AP scenario (F26): open Wi-Fi advertising the exact recorded
+        // gateway IP and MAC while dropping traffic to the pinned Pi-hole.
+        let be = FakeNet::live_machine();
+        be.set_active_ap_open();
+        let mut r = rig_with(Some(config_text("enabled = true")), be);
+        record(&r, "192.168.1.1", MAC);
+        r.settle();
+        r.fail3();
+        assert_eq!(
+            r.runtime_calls(),
+            vec![QUAD9_DOT_CALL],
+            "default failover installs authenticated Quad9 DoT, never the spoofed gateway"
+        );
+        let st = r.w.state(false);
+        assert_eq!(st.dns.failover.fallback, "quad9");
+        assert!(!r
+            .be
+            .link_servers()
+            .contains(&"192.168.1.1".parse().unwrap()));
+    }
+
+    #[test]
+    fn legacy_router_fallback_without_explicit_consent_uses_quad9_dot() {
+        // Existing config with `fallback = "router"` but without
+        // `allow_unauthenticated_router = true` refuses router DNS even when
+        // gateway IP and MAC match.
+        let mut r = rig_with(
+            Some(config_text("enabled = true\nfallback = \"router\"")),
+            FakeNet::live_machine(),
+        );
+        record(&r, "192.168.1.1", MAC);
+        assert_eq!(
+            r.w.state(false).dns.failover.fallback,
+            "quad9",
+            "unconsented router reports armed quad9"
+        );
+        r.settle();
+        r.fail3();
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
+        let st = r.w.state(false);
+        assert_eq!(st.dns.failover.fallback, "quad9");
+        assert!(
+            st.dns.failover.reason.contains("explicit opt-in"),
+            "{}",
+            st.dns.failover.reason
+        );
+        assert_eq!(r.notes.lock().unwrap()[0].1, "Using quad9 DNS (DoT)");
+    }
+
+    #[test]
+    fn opt_in_router_fallback_still_refuses_open_wifi_even_with_matching_gateway_hint() {
+        let be = FakeNet::live_machine();
+        be.set_active_ap_open();
+        let mut r = rig_with(
+            Some(config_text(
+                "enabled = true\nfallback = \"router\"\nallow_unauthenticated_router = true",
+            )),
+            be,
+        );
+        record(&r, "192.168.1.1", MAC);
+        r.settle();
+        r.fail3();
+        assert_eq!(
+            r.runtime_calls(),
+            vec![QUAD9_DOT_CALL],
+            "open Wi-Fi AP with spoofed IP/MAC never gets router DNS even with opt-in"
+        );
+        let st = r.w.state(false);
+        assert_eq!(st.dns.failover.fallback, "quad9");
+        assert!(
+            st.dns.failover.reason.contains("open Wi-Fi"),
+            "{}",
+            st.dns.failover.reason
+        );
     }
 
     #[test]
     fn router_fallback_is_only_trusted_on_the_network_the_profile_was_pinned_on() {
-        let mut r = rig();
+        let mut r = rig_optin_router();
         // The profile was pinned on a network with another router.
         actions::save_prev(
             &r.state_dir(),
@@ -1778,24 +1990,17 @@ mod tests {
         .unwrap();
         r.settle();
         r.fail3();
-        assert_eq!(
-            r.runtime_calls(),
-            vec!["reapply_runtime_dns wlp7s0 9.9.9.9,149.112.112.112"]
-        );
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
         let st = r.w.state(false);
         assert!(
             st.dns.failover.reason.contains("quad9"),
             "{}",
             st.dns.failover.reason
         );
-        assert!(st
-            .dns
-            .failover
-            .reason
-            .contains("not the one the profile was pinned on"));
+        assert!(st.dns.failover.reason.contains("gateway IP/MAC hint"));
         assert_eq!(
             r.notes.lock().unwrap()[0].1,
-            "Using quad9 DNS",
+            "Using quad9 DNS (DoT)",
             "the notification names what is really used"
         );
     }
@@ -1904,7 +2109,10 @@ mod tests {
         assert!(r.saved_calls().is_empty(), "left on the fallback");
         assert_eq!(
             r.be.link_servers(),
-            vec!["192.168.1.1".parse::<std::net::IpAddr>().unwrap()]
+            vec![
+                "9.9.9.9".parse::<std::net::IpAddr>().unwrap(),
+                "149.112.112.112".parse::<std::net::IpAddr>().unwrap(),
+            ]
         );
 
         // Without failover, shutdown touches nothing.
@@ -1916,14 +2124,15 @@ mod tests {
     #[test]
     fn stranded_failover_from_a_crash_is_adopted_and_cleaned_up() {
         let be = FakeNet::live_machine();
-        be.reapply_runtime_dns("wlp7s0", &["192.168.1.1".parse().unwrap()])
+        be.reapply_runtime_dns("wlp7s0", &Fallback::Quad9.runtime_dns(None))
             .unwrap();
         let mut r = rig_with(Some(config_text("enabled = true")), be);
         assert!(
             r.w.failover_active(),
-            "device runs router DNS but the profile says Pi-hole"
+            "device runs fallback DNS but the profile says Pi-hole"
         );
         assert_eq!(r.w.state(false).dns.mode, "fallback");
+        assert_eq!(r.w.state(false).dns.failover.fallback, "quad9");
         r.settle();
         r.probe(true, None);
         r.probe(true, None);
@@ -2663,8 +2872,8 @@ mod tests {
 
     #[test]
     fn router_fallback_needs_both_ip_and_mac_to_match() {
-        // Recorded and unchanged: the router is used.
-        let mut r = rig();
+        // Explicit opt-in, recorded and unchanged: the router is used.
+        let mut r = rig_optin_router();
         record(&r, "192.168.1.1", MAC);
         r.settle();
         r.fail3();
@@ -2678,15 +2887,12 @@ mod tests {
             "Pi-hole not answering"
         );
 
-        // Same IP, different MAC (another router took the address): quad9.
-        let mut r = rig();
+        // Same IP, different MAC (another router took the address): quad9 DoT.
+        let mut r = rig_optin_router();
         record(&r, "192.168.1.1", [9, 9, 9, 9, 9, 9]);
         r.settle();
         r.fail3();
-        assert_eq!(
-            r.runtime_calls(),
-            vec!["reapply_runtime_dns wlp7s0 9.9.9.9,149.112.112.112"]
-        );
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
         let st = r.w.state(false);
         assert_eq!(st.dns.failover.fallback, "quad9", "the one really in use");
         assert!(
@@ -2696,20 +2902,17 @@ mod tests {
         );
 
         // The MAC cannot be determined now: not trusted either.
-        let mut r = rig();
+        let mut r = rig_optin_router();
         record(&r, "192.168.1.1", MAC);
         r.w.set_mac_lookup(Arc::new(|_, _| None));
         r.settle();
         r.fail3();
-        assert_eq!(
-            r.runtime_calls(),
-            vec!["reapply_runtime_dns wlp7s0 9.9.9.9,149.112.112.112"]
-        );
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
     }
 
     #[test]
     fn a_router_that_forwards_to_the_pihole_is_no_fallback() {
-        let mut r = rig();
+        let mut r = rig_optin_router();
         record(&r, "192.168.1.1", MAC);
         r.settle();
         for _ in 0..3 {
@@ -2718,10 +2921,7 @@ mod tests {
             rep.gateway_blocked = Some(true); // the router answered the canary 0.0.0.0
             r.w.on_probe(rep, r.t);
         }
-        assert_eq!(
-            r.runtime_calls(),
-            vec!["reapply_runtime_dns wlp7s0 9.9.9.9,149.112.112.112"]
-        );
+        assert_eq!(r.runtime_calls(), vec![QUAD9_DOT_CALL]);
         let st = r.w.state(false);
         assert_eq!(st.dns.failover.fallback, "quad9");
         assert!(
@@ -2732,7 +2932,7 @@ mod tests {
             "{}",
             st.dns.failover.reason
         );
-        assert_eq!(r.notes.lock().unwrap()[0].1, "Using quad9 DNS");
+        assert_eq!(r.notes.lock().unwrap()[0].1, "Using quad9 DNS (DoT)");
     }
 
     #[test]
@@ -2904,7 +3104,7 @@ mod tests {
         assert_eq!(st.link.kind, "ethernet");
         assert_eq!(st.dns.mode, "pihole", "the cable's own link is healthy");
         assert!(st.dns.failover.active, "Wi-Fi is still failed over");
-        assert_eq!(st.dns.failover.fallback, "router");
+        assert_eq!(st.dns.failover.fallback, "quad9");
         assert_eq!(st.dns.mode_source, "profile");
         assert!(
             st.dns.leaks.iter().all(|l| l.where_ != "Redwood"),

@@ -266,7 +266,7 @@ Item {
       readonly property var n: modelData
       readonly property real cx: n.depth === 1 ? chain.branchX : chain.trunkX
       readonly property real textX: cx + chain.bs / 2 + Style.space(10)
-      y: chain.geo.ys[index]
+      y: index < chain.geo.ys.length ? chain.geo.ys[index] : 0
       width: chain.width
       height: chain.rowH + (n.counts ? chain.countsH : 0)
 

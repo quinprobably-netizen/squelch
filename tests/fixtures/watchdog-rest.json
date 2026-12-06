@@ -116,7 +116,7 @@
     ],
     "failover": {
       "enabled": true,
-      "fallback": "router",
+      "fallback": "quad9",
       "active": false,
       "since": 0,
       "reason": ""
@@ -136,6 +136,7 @@
     "api": "ok",
     "health": "ok",
     "healthReason": "",
+    "tlsMismatch": false,
     "canaryBlocked": true,
     "today": {
       "total": 1204,

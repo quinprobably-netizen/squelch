@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
+use crate::net::{RuntimeDns, RuntimeDnsServer};
 use crate::util;
 
 pub const DEFAULT_CANARY: &str = "doubleclick.net";
@@ -27,12 +28,40 @@ impl Fallback {
         }
     }
 
+    /// Whether this fallback uses strict authenticated DNS-over-TLS.
+    pub fn is_encrypted(self) -> bool {
+        matches!(self, Fallback::Quad9 | Fallback::Cloudflare)
+    }
+
     /// IPv4 servers to run while failed over. `router` needs the gateway.
     pub fn servers(self, gateway: Option<Ipv4Addr>) -> Vec<Ipv4Addr> {
         match self {
             Fallback::Router => gateway.into_iter().collect(),
             Fallback::Quad9 => vec![Ipv4Addr::new(9, 9, 9, 9), Ipv4Addr::new(149, 112, 112, 112)],
             Fallback::Cloudflare => vec![Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(1, 0, 0, 1)],
+        }
+    }
+
+    /// Runtime DNS specification for failover. Quad9 and Cloudflare enforce
+    /// strict authenticated DNS-over-TLS (SNI + cert verification, no
+    /// plaintext downgrade). Router DNS is unauthenticated and opt-in only.
+    pub fn runtime_dns(self, gateway: Option<Ipv4Addr>) -> RuntimeDns {
+        match self {
+            Fallback::Quad9 => RuntimeDns {
+                servers: vec![
+                    RuntimeDnsServer::dot(Ipv4Addr::new(9, 9, 9, 9), "dns.quad9.net"),
+                    RuntimeDnsServer::dot(Ipv4Addr::new(149, 112, 112, 112), "dns.quad9.net"),
+                ],
+                dns_over_tls: true,
+            },
+            Fallback::Cloudflare => RuntimeDns {
+                servers: vec![
+                    RuntimeDnsServer::dot(Ipv4Addr::new(1, 1, 1, 1), "cloudflare-dns.com"),
+                    RuntimeDnsServer::dot(Ipv4Addr::new(1, 0, 0, 1), "cloudflare-dns.com"),
+                ],
+                dns_over_tls: true,
+            },
+            Fallback::Router => RuntimeDns::plain(&self.servers(gateway)),
         }
     }
 }
@@ -61,13 +90,30 @@ pub struct PiholeCfg {
 pub struct FailoverCfg {
     pub enabled: bool,
     pub fallback: Fallback,
+    /// Explicit user opt-in required before unauthenticated `router` DNS
+    /// failover is permitted. False by default so legacy configs with
+    /// `fallback = "router"` (or defaults) always use authenticated DoT.
+    pub allow_unauthenticated_router: bool,
+}
+
+impl FailoverCfg {
+    /// The fallback that will actually be armed: unconsented `router` is
+    /// upgraded to authenticated Quad9 DoT.
+    pub fn effective_fallback(self) -> Fallback {
+        if self.fallback == Fallback::Router && !self.allow_unauthenticated_router {
+            Fallback::Quad9
+        } else {
+            self.fallback
+        }
+    }
 }
 
 impl Default for FailoverCfg {
     fn default() -> Self {
         Self {
             enabled: true,
-            fallback: Fallback::Router,
+            fallback: Fallback::Quad9,
+            allow_unauthenticated_router: false,
         }
     }
 }
@@ -96,6 +142,7 @@ struct RawPihole {
 struct RawFailover {
     enabled: Option<bool>,
     fallback: Option<String>,
+    allow_unauthenticated_router: Option<bool>,
 }
 
 pub fn parse(text: &str) -> Result<Config, String> {
@@ -139,6 +186,9 @@ pub fn parse(text: &str) -> Result<Config, String> {
                     )
                 }
             };
+        }
+        if let Some(allow) = f.allow_unauthenticated_router {
+            failover.allow_unauthenticated_router = allow;
         }
     }
     Ok(Config { pihole, failover })
@@ -187,7 +237,7 @@ pub fn save_pihole(
     if !doc.contains_key("failover") {
         let mut f = toml::Table::new();
         f.insert("enabled".into(), toml::Value::Boolean(true));
-        f.insert("fallback".into(), toml::Value::String("router".into()));
+        f.insert("fallback".into(), toml::Value::String("quad9".into()));
         doc.insert("failover".into(), toml::Value::Table(f));
     }
     let text = toml::to_string_pretty(&doc).map_err(|e| e.to_string())?;
@@ -277,20 +327,20 @@ fn lookup_secret(service: &str, addr: &str) -> Result<Zeroizing<String>, SecretE
     Ok(Zeroizing::new(s.trim_end_matches(['\n', '\r']).to_string()))
 }
 
-/// Store the app password; the secret is written to `secret-tool` on stdin.
-pub fn store_password(address: IpAddr, secret: &str) -> Result<(), SecretError> {
-    let addr = address.to_string();
-    let label = format!("squelch Pi-hole {addr}");
+const PENDING_SERVICE: &str = "squelch-pending";
+
+fn store_secret(service: &str, label: &str, addr: &str, secret: &str) -> Result<(), SecretError> {
     let out = crate::proc::run(
         "secret-tool",
-        &[
-            "store", "--label", &label, "service", "squelch", "pihole", &addr,
-        ],
+        &["store", "--label", label, "service", service, "pihole", addr],
         Some(secret.as_bytes()),
         SECRET_TIMEOUT,
         4096,
     )
     .map_err(|e| SecretError::Failed(format!("secret-tool: {e}")))?;
+    if out.timed_out {
+        return Err(SecretError::Failed("keyring did not answer".into()));
+    }
     if out.success() {
         Ok(())
     } else {
@@ -298,6 +348,57 @@ pub fn store_password(address: IpAddr, secret: &str) -> Result<(), SecretError> 
             "could not store the secret in the keyring".into(),
         ))
     }
+}
+
+fn clear_secret(service: &str, addr: &str) -> Result<(), SecretError> {
+    let out = crate::proc::run(
+        "secret-tool",
+        &["clear", "service", service, "pihole", addr],
+        None,
+        SECRET_TIMEOUT,
+        4096,
+    )
+    .map_err(|e| SecretError::Failed(format!("secret-tool: {e}")))?;
+    if out.timed_out {
+        return Err(SecretError::Failed("keyring did not answer".into()));
+    }
+    if out.success() {
+        Ok(())
+    } else {
+        Err(SecretError::Failed(
+            "could not clear the secret in the keyring".into(),
+        ))
+    }
+}
+
+/// Store the app password; the secret is written to `secret-tool` on stdin.
+pub fn store_password(address: IpAddr, secret: &str) -> Result<(), SecretError> {
+    let addr = address.to_string();
+    let label = format!("squelch Pi-hole {addr}");
+    store_secret("squelch", &label, &addr, secret)
+}
+
+/// Look up a pending app-password rotation candidate in the keyring.
+/// Never reads the dev password file; strictly keyring-only.
+pub fn lookup_pending_password(address: IpAddr) -> Result<Zeroizing<String>, SecretError> {
+    let addr = address.to_string();
+    lookup_secret(PENDING_SERVICE, &addr)
+}
+
+/// Save a pending app-password rotation candidate in the keyring before
+/// sending `PATCH /api/config`, so a lost response or crash never loses a
+/// committed credential and no plaintext secret ever hits disk.
+pub fn store_pending_password(address: IpAddr, secret: &str) -> Result<(), SecretError> {
+    let addr = address.to_string();
+    let label = format!("squelch Pi-hole pending {addr}");
+    store_secret(PENDING_SERVICE, &label, &addr, secret)
+}
+
+/// Delete the pending app-password rotation slot from the keyring after the
+/// active credential has been verified.
+pub fn clear_pending_password(address: IpAddr) -> Result<(), SecretError> {
+    let addr = address.to_string();
+    clear_secret(PENDING_SERVICE, &addr)
 }
 
 #[cfg(test)]
@@ -309,7 +410,7 @@ mod tests {
     #[test]
     fn spec_example_parses() {
         let t = format!(
-            "[pihole]\naddress = \"192.168.1.153\"\ntls_sha256 = \"{FP}\"\ncanary = \"doubleclick.net\"\n[failover]\nenabled = true\nfallback = \"router\"\n"
+            "[pihole]\naddress = \"192.168.1.153\"\ntls_sha256 = \"{FP}\"\ncanary = \"doubleclick.net\"\n[failover]\nenabled = true\nfallback = \"quad9\"\n"
         );
         let c = parse(&t).unwrap();
         let p = c.pihole.unwrap();
@@ -320,22 +421,42 @@ mod tests {
             c.failover,
             FailoverCfg {
                 enabled: true,
-                fallback: Fallback::Router
+                fallback: Fallback::Quad9,
+                allow_unauthenticated_router: false,
             }
         );
+        assert_eq!(c.failover.effective_fallback(), Fallback::Quad9);
+
+        // Legacy router fallback without explicit opt-in upgrades to quad9.
+        let legacy = "[failover]\nenabled = true\nfallback = \"router\"\n";
+        let lc = parse(legacy).unwrap();
+        assert_eq!(lc.failover.fallback, Fallback::Router);
+        assert!(!lc.failover.allow_unauthenticated_router);
+        assert_eq!(lc.failover.effective_fallback(), Fallback::Quad9);
+
+        // Explicit opt-in enables router fallback.
+        let optin =
+            "[failover]\nenabled = true\nfallback = \"router\"\nallow_unauthenticated_router = true\n";
+        let oc = parse(optin).unwrap();
+        assert!(oc.failover.allow_unauthenticated_router);
+        assert_eq!(oc.failover.effective_fallback(), Fallback::Router);
     }
 
     #[test]
     fn defaults_and_missing_sections() {
-        assert_eq!(parse("").unwrap(), Config::default());
+        let def = Config::default();
+        assert_eq!(def.failover.fallback, Fallback::Quad9);
+        assert!(!def.failover.allow_unauthenticated_router);
+        assert_eq!(parse("").unwrap(), def);
         let t = format!("[pihole]\naddress = \"10.0.0.2\"\ntls_sha256 = \"{FP}\"\n");
         let c = parse(&t).unwrap();
         assert_eq!(c.pihole.unwrap().canary, DEFAULT_CANARY);
         assert!(c.failover.enabled);
-        let t = "[failover]\nenabled = false\nfallback = \"quad9\"\n";
+        assert_eq!(c.failover.fallback, Fallback::Quad9);
+        let t = "[failover]\nenabled = false\nfallback = \"cloudflare\"\n";
         let c = parse(t).unwrap();
         assert!(!c.failover.enabled);
-        assert_eq!(c.failover.fallback, Fallback::Quad9);
+        assert_eq!(c.failover.fallback, Fallback::Cloudflare);
     }
 
     #[test]
@@ -359,10 +480,28 @@ mod tests {
             vec![Ipv4Addr::new(192, 168, 1, 1)]
         );
         assert!(Fallback::Router.servers(None).is_empty());
+        assert!(!Fallback::Router.is_encrypted());
+        assert!(!Fallback::Router.runtime_dns(gw).dns_over_tls);
+
         assert_eq!(Fallback::Quad9.servers(None)[0], Ipv4Addr::new(9, 9, 9, 9));
+        assert!(Fallback::Quad9.is_encrypted());
+        let q9 = Fallback::Quad9.runtime_dns(None);
+        assert!(q9.dns_over_tls);
+        assert_eq!(
+            q9.dns_data_entries(),
+            vec!["9.9.9.9#dns.quad9.net", "149.112.112.112#dns.quad9.net"]
+        );
+
         assert_eq!(
             Fallback::Cloudflare.servers(None)[0],
             Ipv4Addr::new(1, 1, 1, 1)
+        );
+        assert!(Fallback::Cloudflare.is_encrypted());
+        let cf = Fallback::Cloudflare.runtime_dns(None);
+        assert!(cf.dns_over_tls);
+        assert_eq!(
+            cf.dns_data_entries(),
+            vec!["1.1.1.1#cloudflare-dns.com", "1.0.0.1#cloudflare-dns.com"]
         );
     }
 
@@ -375,12 +514,13 @@ mod tests {
         let c = load(&p).unwrap();
         assert_eq!(c.pihole.as_ref().unwrap().canary, DEFAULT_CANARY);
         assert!(c.failover.enabled);
+        assert_eq!(c.failover.fallback, Fallback::Quad9);
 
         // Hand-edit: custom canary + failover choice, then re-run setup.
         let mut text = std::fs::read_to_string(&p).unwrap();
         text = text
             .replace("doubleclick.net", "ads.example.com")
-            .replace("router", "quad9");
+            .replace("quad9", "cloudflare");
         std::fs::write(&p, text).unwrap();
         let fp2 = [7u8; 32];
         save_pihole(&p, "192.168.1.200".parse().unwrap(), &fp2, None).unwrap();
@@ -389,7 +529,7 @@ mod tests {
         assert_eq!(pi.address, "192.168.1.200".parse::<IpAddr>().unwrap());
         assert_eq!(pi.tls_sha256, fp2);
         assert_eq!(pi.canary, "ads.example.com");
-        assert_eq!(c.failover.fallback, Fallback::Quad9);
+        assert_eq!(c.failover.fallback, Fallback::Cloudflare);
     }
 
     #[test]

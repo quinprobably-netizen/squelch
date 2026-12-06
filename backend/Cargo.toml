@@ -1,6 +1,6 @@
 [package]
 name = "squelch"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Backend for the qqq.squelch Omarchy shell plugin: Wi-Fi panel and Pi-hole DNS truth"
 license = "MIT"

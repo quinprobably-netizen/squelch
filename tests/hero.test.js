@@ -485,3 +485,17 @@ test("the Pi-hole's health reason is carried, bounded", () => {
   assert.equal(hero("degraded").healthReason, "upstream SERVFAIL")
   assert.equal(Model.normalizeState({ pihole: { healthReason: "x".repeat(500) } }).pihole.healthReason.length, 80)
 })
+
+test("a TLS pin mismatch surfaces as apiIssue tls even while unreachable or failed over", () => {
+  const s1 = state("unreachable")
+  s1.pihole.tlsMismatch = true
+  const h1 = Model.heroState(eff(s1), NOW_MS / 1000)
+  assert.equal(h1.kind, "unreachable")
+  assert.equal(h1.apiIssue, "tls")
+
+  const s2 = state("fallback")
+  s2.pihole.tlsMismatch = true
+  const h2 = Model.heroState(eff(s2), NOW_MS / 1000)
+  assert.equal(h2.kind, "fallback")
+  assert.equal(h2.apiIssue, "tls")
+})

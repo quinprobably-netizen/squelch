@@ -62,9 +62,15 @@ pub enum ApiLiveness {
 }
 
 impl ApiLiveness {
-    /// Anything that answered at all argues against calling it an outage.
-    pub fn answered(self) -> bool {
-        !matches!(self, ApiLiveness::Dead)
+    /// Only a completed TLS handshake with the pinned certificate proves the
+    /// Pi-hole host is alive and may veto DNS failover. A certificate mismatch
+    /// or other non-pinned response must never block failover.
+    pub fn is_alive(self) -> bool {
+        matches!(self, ApiLiveness::Alive)
+    }
+
+    pub fn is_mismatch(self) -> bool {
+        matches!(self, ApiLiveness::Mismatch)
     }
 }
 
@@ -1836,12 +1842,12 @@ mod tests {
             ApiLiveness::Dead
         );
         assert!(t0.elapsed() < Duration::from_secs(2));
-        assert!(
-            ApiLiveness::Alive.answered()
-                && ApiLiveness::Mismatch.answered()
-                && ApiLiveness::Other.answered()
-        );
-        assert!(!ApiLiveness::Dead.answered());
+        assert!(ApiLiveness::Alive.is_alive());
+        assert!(!ApiLiveness::Mismatch.is_alive());
+        assert!(!ApiLiveness::Other.is_alive());
+        assert!(!ApiLiveness::Dead.is_alive());
+        assert!(ApiLiveness::Mismatch.is_mismatch());
+        assert!(!ApiLiveness::Alive.is_mismatch());
     }
 
     // -- API poller ----------------------------------------------------------

@@ -35,7 +35,11 @@ pub trait Prompter {
 
 pub trait SecretStore {
     fn exists(&self, addr: IpAddr) -> bool;
+    fn lookup(&self, addr: IpAddr) -> Result<Option<Zeroizing<String>>, String>;
     fn store(&self, addr: IpAddr, secret: &str) -> Result<(), String>;
+    fn lookup_pending(&self, addr: IpAddr) -> Result<Option<Zeroizing<String>>, String>;
+    fn store_pending(&self, addr: IpAddr, secret: &str) -> Result<(), String>;
+    fn clear_pending(&self, addr: IpAddr) -> Result<(), String>;
 }
 
 pub struct Keyring;
@@ -44,9 +48,77 @@ impl SecretStore for Keyring {
     fn exists(&self, addr: IpAddr) -> bool {
         config::lookup_password(addr).is_ok()
     }
+    fn lookup(&self, addr: IpAddr) -> Result<Option<Zeroizing<String>>, String> {
+        match config::lookup_password(addr) {
+            Ok(s) => Ok(Some(s)),
+            Err(config::SecretError::Missing(_)) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
     fn store(&self, addr: IpAddr, secret: &str) -> Result<(), String> {
         config::store_password(addr, secret).map_err(|e| e.to_string())
     }
+    fn lookup_pending(&self, addr: IpAddr) -> Result<Option<Zeroizing<String>>, String> {
+        match config::lookup_pending_password(addr) {
+            Ok(s) => Ok(Some(s)),
+            Err(config::SecretError::Missing(_)) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+    fn store_pending(&self, addr: IpAddr, secret: &str) -> Result<(), String> {
+        config::store_pending_password(addr, secret).map_err(|e| e.to_string())
+    }
+    fn clear_pending(&self, addr: IpAddr) -> Result<(), String> {
+        config::clear_pending_password(addr).map_err(|e| e.to_string())
+    }
+}
+
+/// Test whether `secret` authenticates against the pinned Pi-hole. Returns the
+/// live session on success so the caller can log out or perform follow-up work.
+fn verify_app_password(target: SocketAddr, pin: [u8; 32], secret: &str) -> Result<Pihole, ApiError> {
+    let mut check = Pihole::at(target, pin, no_password())?;
+    check.login_with(secret)?;
+    Ok(check)
+}
+
+/// Confirm the Pi-hole did not commit a rotation after the candidate password
+/// was definitively rejected (`ApiError::Auth`). Verifies either the prior
+/// keyring password still logs in, or the Pi-hole's `app_pwhash` still matches
+/// `old_hash`. Returns `Err` on transport/TLS failure so the caller retains the
+/// pending slot until the state can be verified.
+fn confirm_uncommitted(
+    target: SocketAddr,
+    pin: [u8; 32],
+    prior_pw: Option<&str>,
+    ph: Option<&mut Pihole>,
+    old_hash: Option<&str>,
+) -> Result<bool, ApiError> {
+    if let Some(prior) = prior_pw {
+        match verify_app_password(target, pin, prior) {
+            Ok(mut c) => {
+                c.logout();
+                return Ok(true);
+            }
+            Err(ApiError::Auth(_)) => {
+                // Both candidate and prior were definitively rejected by the
+                // pinned Pi-hole; fall through to hash check if we have a web
+                // session, otherwise the candidate is definitely not active.
+                if ph.is_none() {
+                    return Ok(true);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if let (Some(ph), Some(expected_hash)) = (ph, old_hash) {
+        let v = ph.json("GET", "/api/config/webserver/api", None)?;
+        let current_hash = v
+            .pointer("/config/webserver/api/app_pwhash")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        return Ok(current_hash == expected_hash);
+    }
+    Ok(true)
 }
 
 fn api_err(e: ApiError) -> ActionErr {
@@ -147,6 +219,96 @@ pub fn run(
         }
     }
 
+    // 1b. Reconcile any pending credential left in the keyring by an
+    //     interrupted or crashed rotation (only AFTER the TLS pin is trusted).
+    let pending_pw = secrets.lookup_pending(addr).map_err(|e| {
+        ActionErr::new(
+            "keyring",
+            format!("could not read pending credential from keyring: {e}"),
+        )
+    })?;
+    if let Some(pending) = pending_pw {
+        prompt.say("Found a pending app password from an interrupted setup; checking whether the Pi-hole applied it.");
+        match verify_app_password(target, pin, &pending) {
+            Ok(mut check) => {
+                if let Err(e) = secrets.store(addr, &pending) {
+                    check.logout();
+                    return Err(ActionErr::new(
+                        "keyring",
+                        format!(
+                            "recovered app password works on Pi-hole, but could not promote to primary keyring slot (pending slot preserved): {e}"
+                        ),
+                    ));
+                }
+                let _ = secrets.clear_pending(addr);
+                prompt.say("Recovered the pending app password and saved it in the keyring.");
+                let canary = match add_canary_domain(&mut check) {
+                    Ok(true) => {
+                        prompt.say(&format!(
+                            "Added {DEDICATED_CANARY} to the deny list (comment \"squelch canary\")."
+                        ));
+                        "added"
+                    }
+                    Ok(false) => "present",
+                    Err(e) => {
+                        prompt.say(&format!("Could not add {DEDICATED_CANARY} to the deny list ({e}); the configured canary will be used."));
+                        "unavailable"
+                    }
+                };
+                config::save_pihole(config_path, addr, &pin, None)
+                    .map_err(|e| ActionErr::new("io", e))?;
+                check.logout();
+                return Ok(json!({
+                    "ok": true,
+                    "address": addr.to_string(),
+                    "tlsSha256": format_fingerprint(&pin),
+                    "replacedExisting": true,
+                    "recovered": true,
+                    "canary": canary,
+                }));
+            }
+            Err(ApiError::Auth(_)) => {
+                let prior = secrets.lookup(addr).ok().flatten();
+                match confirm_uncommitted(target, pin, prior.as_deref().map(String::as_str), None, None) {
+                    Ok(true) => {
+                        secrets.clear_pending(addr).map_err(|e| {
+                            ActionErr::new(
+                                "keyring",
+                                format!("could not clear uncommitted pending credential: {e}"),
+                            )
+                        })?;
+                        prompt.say("Cleared an uncommitted pending app password from an interrupted setup.");
+                    }
+                    Ok(false) => {
+                        return Err(ActionErr::new(
+                            "verify",
+                            "could not confirm prior Pi-hole credential; pending app password kept in keyring",
+                        ));
+                    }
+                    Err(e) => {
+                        return Err(ActionErr::new(
+                            api_err(e.clone()).code.as_str(),
+                            format!(
+                                "{}; pending app password kept in keyring for recovery",
+                                e.message()
+                            ),
+                        ));
+                    }
+                }
+            }
+            Err(e) => {
+                let code = api_err(e.clone()).code;
+                return Err(ActionErr::new(
+                    &code,
+                    format!(
+                        "{}; pending app password kept in keyring for recovery",
+                        e.message()
+                    ),
+                ));
+            }
+        }
+    }
+
     // 2. Log in with the web password.
     let web_pw = prompt
         .password("Pi-hole web password: ")
@@ -191,7 +353,8 @@ pub fn run(
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
-    let in_keyring = secrets.exists(addr);
+    let prior_pw = secrets.lookup(addr).ok().flatten();
+    let in_keyring = prior_pw.is_some() || secrets.exists(addr);
     if !old_hash.is_empty() || in_keyring {
         prompt.say("This Pi-hole already has an app password (or one is stored for it here).");
         prompt
@@ -202,7 +365,9 @@ pub fn run(
         }
     }
 
-    // 4. Create the app password and enable it.
+    // 4. Create the app password, persist it in the pending keyring slot BEFORE
+    //    sending PATCH /api/config (strictly keyring-only: never plaintext on
+    //    disk), then apply and reconcile lost/ambiguous responses.
     let app = ph.json("GET", "/api/auth/app", None).map_err(api_err)?;
     let app_pw = Zeroizing::new(
         app.pointer("/app/password")
@@ -218,23 +383,139 @@ pub fn run(
         .ok_or_else(|| ActionErr::new("api", "the Pi-hole did not return an app password hash"))?
         .to_string();
     drop(app);
-    ph.json(
+    if let Err(e) = secrets.store_pending(addr, &app_pw) {
+        ph.logout();
+        return Err(ActionErr::new(
+            "keyring",
+            format!("could not store pending app password in keyring before rotation: {e}"),
+        ));
+    }
+
+    let mut verified_by_reconcile = false;
+    if let Err(patch_err) = ph.json(
         "PATCH",
         "/api/config",
         Some(&json!({"config": {"webserver": {"api": {"app_pwhash": app_hash}}}})),
-    )
-    .map_err(api_err)?;
+    ) {
+        // The PATCH response may have been lost after Pi-hole committed it.
+        // Reconcile by testing whether the new candidate authenticates before
+        // deciding whether to promote or discard the pending keyring slot.
+        match verify_app_password(target, pin, &app_pw) {
+            Ok(mut check) => {
+                check.logout();
+                verified_by_reconcile = true;
+                prompt.say(
+                    "The rotation response was lost, but the new app password authenticated; saving it.",
+                );
+            }
+            Err(ApiError::Auth(_)) => {
+                match confirm_uncommitted(
+                    target,
+                    pin,
+                    prior_pw.as_deref().map(String::as_str),
+                    Some(&mut ph),
+                    Some(&old_hash),
+                ) {
+                    Ok(true) => {
+                        let _ = secrets.clear_pending(addr);
+                        ph.logout();
+                        return Err(api_err(patch_err));
+                    }
+                    Ok(false) | Err(_) => {
+                        ph.logout();
+                        let code = api_err(patch_err.clone()).code;
+                        return Err(ActionErr::new(
+                            &code,
+                            format!(
+                                "{}; pending app password kept in keyring for recovery",
+                                patch_err.message()
+                            ),
+                        ));
+                    }
+                }
+            }
+            Err(_) => {
+                // Still unreachable / ambiguous: preserve the pending keyring
+                // slot so the next `squelch pihole setup` run can recover it.
+                ph.logout();
+                let code = api_err(patch_err.clone()).code;
+                return Err(ActionErr::new(
+                    &code,
+                    format!(
+                        "{}; pending app password kept in keyring for recovery",
+                        patch_err.message()
+                    ),
+                ));
+            }
+        }
+    }
 
-    // 5. Keep it; if that fails, put the old hash back.
+    // 5. Verify the new app password works before promoting it to the primary
+    //    keyring slot, and promote before clearing the pending slot.
+    if !verified_by_reconcile {
+        match verify_app_password(target, pin, &app_pw) {
+            Ok(mut check) => check.logout(),
+            Err(ApiError::Auth(msg)) => {
+                if matches!(
+                    confirm_uncommitted(
+                        target,
+                        pin,
+                        prior_pw.as_deref().map(String::as_str),
+                        Some(&mut ph),
+                        Some(&old_hash),
+                    ),
+                    Ok(true)
+                ) {
+                    let _ = secrets.clear_pending(addr);
+                }
+                ph.logout();
+                return Err(ActionErr::new(
+                    "verify",
+                    format!("the new app password did not log in: {msg}"),
+                ));
+            }
+            Err(e) => {
+                ph.logout();
+                return Err(ActionErr::new(
+                    "verify",
+                    format!(
+                        "the new app password did not log in: {}; pending app password kept in keyring for recovery",
+                        e.message()
+                    ),
+                ));
+            }
+        }
+    }
+
     if let Err(e) = secrets.store(addr, &app_pw) {
-        let _ = ph.json(
-            "PATCH",
-            "/api/config",
-            Some(&json!({"config": {"webserver": {"api": {"app_pwhash": old_hash}}}})),
-        );
+        let rollback_ok = ph
+            .json(
+                "PATCH",
+                "/api/config",
+                Some(&json!({"config": {"webserver": {"api": {"app_pwhash": old_hash}}}})),
+            )
+            .is_ok();
+        let rolled_back_verified = rollback_ok
+            && matches!(verify_app_password(target, pin, &app_pw), Err(ApiError::Auth(_)))
+            && matches!(
+                confirm_uncommitted(
+                    target,
+                    pin,
+                    prior_pw.as_deref().map(String::as_str),
+                    Some(&mut ph),
+                    Some(&old_hash),
+                ),
+                Ok(true)
+            );
+        if rolled_back_verified {
+            let _ = secrets.clear_pending(addr);
+        }
         ph.logout();
         return Err(ActionErr::new("keyring", e));
     }
+
+    // Primary keyring slot holds the verified working password; clear pending.
+    let _ = secrets.clear_pending(addr);
 
     // 6. The dedicated canary. Best effort: without it the health probe
     //    falls back to the configured canary.
@@ -252,20 +533,7 @@ pub fn run(
         }
     };
 
-    // 7. Prove the stored password works before declaring success.
-    {
-        let mut check = Pihole::at(target, pin, no_password()).map_err(api_err)?;
-        if let Err(e) = check.login_with(&app_pw) {
-            ph.logout();
-            return Err(ActionErr::new(
-                "verify",
-                format!("the new app password did not log in: {}", e.message()),
-            ));
-        }
-        check.logout();
-    }
-
-    // 8. Config last, so a half-finished setup leaves no config behind.
+    // 7. Config last, so a half-finished setup leaves no config behind.
     config::save_pihole(config_path, addr, &pin, None).map_err(|e| ActionErr::new("io", e))?;
     ph.logout();
     Ok(json!({
@@ -319,26 +587,77 @@ mod tests {
 
     struct Store {
         has: bool,
+        primary: RefCell<Option<String>>,
         stored: RefCell<Vec<String>>,
+        pending: RefCell<Option<String>>,
+        pending_history: RefCell<Vec<String>>,
         fail: bool,
+        fail_pending: bool,
+    }
+    impl Store {
+        fn new() -> Self {
+            Self {
+                has: false,
+                primary: RefCell::new(None),
+                stored: RefCell::new(vec![]),
+                pending: RefCell::new(None),
+                pending_history: RefCell::new(vec![]),
+                fail: false,
+                fail_pending: false,
+            }
+        }
+        fn with_primary(pw: &str) -> Self {
+            let s = Self::new();
+            *s.primary.borrow_mut() = Some(pw.to_string());
+            s
+        }
     }
     impl SecretStore for Store {
         fn exists(&self, _a: IpAddr) -> bool {
-            self.has
+            self.has || self.primary.borrow().is_some()
+        }
+        fn lookup(&self, _a: IpAddr) -> Result<Option<Zeroizing<String>>, String> {
+            Ok(self.primary.borrow().clone().map(Zeroizing::new))
         }
         fn store(&self, _a: IpAddr, s: &str) -> Result<(), String> {
             if self.fail {
                 return Err("keyring locked".into());
             }
+            *self.primary.borrow_mut() = Some(s.to_string());
             self.stored.borrow_mut().push(s.to_string());
+            Ok(())
+        }
+        fn lookup_pending(&self, _a: IpAddr) -> Result<Option<Zeroizing<String>>, String> {
+            Ok(self.pending.borrow().clone().map(Zeroizing::new))
+        }
+        fn store_pending(&self, _a: IpAddr, s: &str) -> Result<(), String> {
+            if self.fail_pending {
+                return Err("keyring locked".into());
+            }
+            *self.pending.borrow_mut() = Some(s.to_string());
+            self.pending_history.borrow_mut().push(s.to_string());
+            Ok(())
+        }
+        fn clear_pending(&self, _a: IpAddr) -> Result<(), String> {
+            *self.pending.borrow_mut() = None;
             Ok(())
         }
     }
 
     type Log = Arc<Mutex<Vec<String>>>;
 
-    /// A fake Pi-hole. `existing_hash` is what the config reports. Like the
-    /// real one, creating an app password kills the session that asked.
+    fn extract_patched_hash(body: &str) -> Option<String> {
+        serde_json::from_str::<Value>(body)
+            .ok()?
+            .pointer("/config/webserver/api/app_pwhash")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    }
+
+    /// A fake Pi-hole. `existing_hash` is what the config reports initially.
+    /// Tracks `app_pwhash` across `PATCH /api/config` calls so verification and
+    /// rollback tests exercise real server state. Like the real one, creating
+    /// an app password kills the session that asked.
     fn fake_pihole(existing_hash: &'static str, log: Log) -> crate::https::testutil::TestServer {
         fake_pihole_with(existing_hash, "ok", log)
     }
@@ -350,6 +669,7 @@ mod tests {
     ) -> crate::https::testutil::TestServer {
         let logins = Arc::new(Mutex::new(0u32));
         let dead: Arc<Mutex<Vec<String>>> = Arc::default();
+        let active_hash = Arc::new(Mutex::new(existing_hash.to_string()));
         serve(30, move |_, req| {
             let first = req.lines().next().unwrap_or("").to_string();
             let body = req.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
@@ -362,15 +682,14 @@ mod tests {
             let unauthorized =
                 || Some(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{}".to_vec());
             if first.starts_with("POST /api/auth") {
-                let pw_ok = body.contains("web-secret") || body.contains("app-secret");
-                if pw_ok {
+                let hash = active_hash.lock().unwrap().clone();
+                let is_web = body.contains("web-secret");
+                let is_app = (body.contains("app-secret") && hash == "$BALLOON-HASH")
+                    || (body.contains("prior-secret") && hash == "$OLD-HASH");
+                if is_web || is_app {
                     let mut n = logins.lock().unwrap();
                     *n += 1;
-                    let kind = if body.contains("web-secret") {
-                        "WEB"
-                    } else {
-                        "APP"
-                    };
+                    let kind = if is_web { "WEB" } else { "APP" };
                     Some(ok_json(&format!(
                         r#"{{"session":{{"valid":true,"sid":"{kind}{n}","validity":300}}}}"#
                     )))
@@ -387,8 +706,9 @@ mod tests {
             {
                 Some(ok_json(r#"{"took":0.1}"#))
             } else if first.starts_with("GET /api/config/webserver/api") {
+                let hash = active_hash.lock().unwrap().clone();
                 Some(ok_json(&format!(
-                    r#"{{"config":{{"webserver":{{"api":{{"app_pwhash":"{existing_hash}"}}}}}}}}"#
+                    r#"{{"config":{{"webserver":{{"api":{{"app_pwhash":"{hash}"}}}}}}}}"#
                 )))
             } else if first.starts_with("POST /api/domains/deny/exact") {
                 match domain_mode {
@@ -405,6 +725,115 @@ mod tests {
                     r#"{"app":{"password":"app-secret","hash":"$BALLOON-HASH"}}"#,
                 ))
             } else if first.starts_with("PATCH /api/config") {
+                if let Some(new_hash) = extract_patched_hash(&body) {
+                    *active_hash.lock().unwrap() = new_hash;
+                }
+                Some(ok_json(r#"{"config":{}}"#))
+            } else if first.starts_with("DELETE /api/auth") {
+                Some(b"HTTP/1.1 204 No Content\r\n\r\n".to_vec())
+            } else {
+                Some(b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\n\r\n{}".to_vec())
+            }
+        })
+    }
+
+    struct FaultControl {
+        active_hash: String,
+        next_app_num: u32,
+        commit_first_patch: bool,
+        drop_first_patch: bool,
+        offline_after_first_patch: bool,
+        fail_rollback_patch: bool,
+        patches_seen: u32,
+        offline: bool,
+    }
+
+    fn fault_pihole(
+        ctrl: Arc<Mutex<FaultControl>>,
+        log: Log,
+    ) -> crate::https::testutil::TestServer {
+        let logins = Arc::new(Mutex::new(0u32));
+        let dead: Arc<Mutex<Vec<String>>> = Arc::default();
+        serve(50, move |_, req| {
+            let first = req.lines().next().unwrap_or("").to_string();
+            let body = req.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+            log.lock().unwrap().push(format!("{first} | {body}"));
+            {
+                let c = ctrl.lock().unwrap();
+                if c.offline {
+                    return None;
+                }
+            }
+            let sid = req
+                .lines()
+                .find_map(|l| l.strip_prefix("X-FTL-SID: "))
+                .unwrap_or("")
+                .to_string();
+            let unauthorized =
+                || Some(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 2\r\n\r\n{}".to_vec());
+            if first.starts_with("POST /api/auth") {
+                let hash = ctrl.lock().unwrap().active_hash.clone();
+                let is_web = body.contains("web-secret");
+                let is_app = (body.contains("prior-secret") && hash == "$OLD-HASH")
+                    || (body.contains("app-secret-1") && hash == "$HASH-1")
+                    || (body.contains("app-secret-2") && hash == "$HASH-2");
+                if is_web || is_app {
+                    let mut n = logins.lock().unwrap();
+                    *n += 1;
+                    let kind = if is_web { "WEB" } else { "APP" };
+                    Some(ok_json(&format!(
+                        r#"{{"session":{{"valid":true,"sid":"{kind}{n}","validity":300}}}}"#
+                    )))
+                } else {
+                    unauthorized()
+                }
+            } else if !first.starts_with("DELETE") && dead.lock().unwrap().contains(&sid) {
+                unauthorized()
+            } else if first.starts_with("GET /api/config/webserver/api") {
+                let hash = ctrl.lock().unwrap().active_hash.clone();
+                Some(ok_json(&format!(
+                    r#"{{"config":{{"webserver":{{"api":{{"app_pwhash":"{hash}"}}}}}}}}"#
+                )))
+            } else if first.starts_with("POST /api/domains/deny/exact") {
+                Some(
+                    b"HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+                        .to_vec(),
+                )
+            } else if first.starts_with("GET /api/auth/app") {
+                dead.lock().unwrap().push(sid);
+                let mut c = ctrl.lock().unwrap();
+                c.next_app_num += 1;
+                let n = c.next_app_num;
+                Some(ok_json(&format!(
+                    r#"{{"app":{{"password":"app-secret-{n}","hash":"$HASH-{n}"}}}}"#
+                )))
+            } else if first.starts_with("PATCH /api/config") {
+                let mut c = ctrl.lock().unwrap();
+                c.patches_seen += 1;
+                let n = c.patches_seen;
+                if n == 1 {
+                    if c.commit_first_patch {
+                        if let Some(h) = extract_patched_hash(&body) {
+                            c.active_hash = h;
+                        }
+                    }
+                    if c.offline_after_first_patch {
+                        c.offline = true;
+                    }
+                    if c.drop_first_patch {
+                        return None;
+                    }
+                    return Some(ok_json(r#"{"config":{}}"#));
+                }
+                if c.fail_rollback_patch {
+                    return Some(
+                        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 2\r\n\r\n{}"
+                            .to_vec(),
+                    );
+                }
+                if let Some(h) = extract_patched_hash(&body) {
+                    c.active_hash = h;
+                }
                 Some(ok_json(r#"{"config":{}}"#))
             } else if first.starts_with("DELETE /api/auth") {
                 Some(b"HTTP/1.1 204 No Content\r\n\r\n".to_vec())
@@ -436,16 +865,17 @@ mod tests {
         let srv = fake_pihole("", log.clone());
         let dir = tempfile::tempdir().unwrap();
         let cfgp = dir.path().join("squelch").join("config.toml");
-        let store = Store {
-            has: false,
-            stored: RefCell::new(vec![]),
-            fail: false,
-        };
+        let store = Store::new();
         let mut p = script(vec![true]);
         let r = go(srv.addr, &mut p, &store, &cfgp).unwrap();
         assert_eq!(r["ok"], true);
         assert_eq!(r["replacedExisting"], false);
         assert_eq!(store.stored.borrow().as_slice(), ["app-secret"]);
+        assert_eq!(store.pending_history.borrow().as_slice(), ["app-secret"]);
+        assert!(
+            store.pending.borrow().is_none(),
+            "pending keyring slot cleared after primary promotion"
+        );
         // The fingerprint was shown.
         assert!(p
             .said
@@ -489,11 +919,7 @@ mod tests {
         let srv = fake_pihole("", log.clone());
         let dir = tempfile::tempdir().unwrap();
         let cfgp = dir.path().join("config.toml");
-        let store = Store {
-            has: false,
-            stored: RefCell::new(vec![]),
-            fail: false,
-        };
+        let store = Store::new();
         let mut p = script(vec![false]);
         let e = go(srv.addr, &mut p, &store, &cfgp).unwrap_err();
         assert_eq!(e.code, "declined");
@@ -510,11 +936,7 @@ mod tests {
         let srv = fake_pihole("$OLD-HASH", log.clone());
         let dir = tempfile::tempdir().unwrap();
         let cfgp = dir.path().join("config.toml");
-        let store = Store {
-            has: false,
-            stored: RefCell::new(vec![]),
-            fail: false,
-        };
+        let store = Store::new();
         let mut p = script(vec![true, false]);
         let e = go(srv.addr, &mut p, &store, &cfgp).unwrap_err();
         assert_eq!(e.code, "declined");
@@ -541,11 +963,7 @@ mod tests {
         let srv = fake_pihole("", log.clone());
         let dir = tempfile::tempdir().unwrap();
         let cfgp = dir.path().join("config.toml");
-        let store = Store {
-            has: false,
-            stored: RefCell::new(vec![]),
-            fail: false,
-        };
+        let store = Store::new();
         let mut p = script(vec![true]);
         p.password = "wrong".into();
         let e = go(srv.addr, &mut p, &store, &cfgp).unwrap_err();
@@ -560,15 +978,16 @@ mod tests {
         let srv = fake_pihole("$OLD-HASH", log.clone());
         let dir = tempfile::tempdir().unwrap();
         let cfgp = dir.path().join("config.toml");
-        let store = Store {
-            has: false,
-            stored: RefCell::new(vec![]),
-            fail: true,
-        };
+        let mut store = Store::new();
+        store.fail = true;
         let mut p = script(vec![true, true]);
         let e = go(srv.addr, &mut p, &store, &cfgp).unwrap_err();
         assert_eq!(e.code, "keyring");
         assert!(!cfgp.exists());
+        assert!(
+            store.pending.borrow().is_none(),
+            "verified rollback clears the pending keyring slot"
+        );
         let log = log.lock().unwrap();
         let patches: Vec<&String> = log.iter().filter(|l| l.starts_with("PATCH")).collect();
         assert!(patches.iter().any(|p| p.contains("$BALLOON-HASH")));
@@ -584,11 +1003,7 @@ mod tests {
         let addr = l.local_addr().unwrap();
         drop(l);
         let dir = tempfile::tempdir().unwrap();
-        let store = Store {
-            has: false,
-            stored: RefCell::new(vec![]),
-            fail: false,
-        };
+        let store = Store::new();
         let mut p = script(vec![true]);
         let e = go(addr, &mut p, &store, &dir.path().join("c.toml")).unwrap_err();
         assert_eq!(e.code, "unreachable");
@@ -600,11 +1015,7 @@ mod tests {
         let srv = fake_pihole("", log.clone());
         let dir = tempfile::tempdir().unwrap();
         let cfgp = dir.path().join("config.toml");
-        let store = Store {
-            has: false,
-            stored: RefCell::new(vec![]),
-            fail: false,
-        };
+        let store = Store::new();
         let mut p = script(vec![true]);
         let r = go(srv.addr, &mut p, &store, &cfgp).unwrap();
         assert_eq!(r["canary"], "added");
@@ -626,18 +1037,15 @@ mod tests {
     #[test]
     fn an_existing_canary_entry_is_fine_and_a_failure_is_not_fatal() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store {
-            has: false,
-            stored: RefCell::new(vec![]),
-            fail: false,
-        };
 
         let srv = fake_pihole_with("", "dup", Arc::default());
+        let store = Store::new();
         let mut p = script(vec![true]);
         let r = go(srv.addr, &mut p, &store, &dir.path().join("a.toml")).unwrap();
         assert_eq!(r["canary"], "present");
 
         let srv = fake_pihole_with("", "boom", Arc::default());
+        let store = Store::new();
         let mut p = script(vec![true]);
         let r = go(srv.addr, &mut p, &store, &dir.path().join("b.toml")).unwrap();
         assert_eq!(r["ok"], true);
@@ -654,11 +1062,7 @@ mod tests {
         let srv = fake_pihole("", log.clone());
         let dir = tempfile::tempdir().unwrap();
         let cfgp = dir.path().join("config.toml");
-        let store = Store {
-            has: false,
-            stored: RefCell::new(vec![]),
-            fail: false,
-        };
+        let store = Store::new();
         let mut p = script(vec![true]);
         p.lines = vec![srv.addr.ip().to_string()];
         let r = run(None, srv.addr.port(), &mut p, &store, &cfgp).unwrap();
@@ -689,11 +1093,7 @@ mod tests {
         // An earlier setup pinned a different certificate for this address.
         let old = [9u8; 32];
         config::save_pihole(&cfgp, srv.addr.ip(), &old, None).unwrap();
-        let store = Store {
-            has: false,
-            stored: RefCell::new(vec![]),
-            fail: false,
-        };
+        let store = Store::new();
 
         // y/N is not enough, and neither is anything but "yes".
         for answer in ["y", "Y", "yes please", "", "YES"] {
@@ -742,11 +1142,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfgp = dir.path().join("config.toml");
         config::save_pihole(&cfgp, srv.addr.ip(), &srv.fingerprint, None).unwrap();
-        let store = Store {
-            has: false,
-            stored: RefCell::new(vec![]),
-            fail: false,
-        };
+        let store = Store::new();
         let mut p = script(vec![]);
         let r = go(srv.addr, &mut p, &store, &cfgp).unwrap();
         assert_eq!(r["ok"], true);
@@ -764,11 +1160,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cfgp = dir.path().join("config.toml");
         config::save_pihole(&cfgp, "10.9.9.9".parse().unwrap(), &[9u8; 32], None).unwrap();
-        let store = Store {
-            has: false,
-            stored: RefCell::new(vec![]),
-            fail: false,
-        };
+        let store = Store::new();
         let mut p = script(vec![true]);
         let r = go(srv.addr, &mut p, &store, &cfgp).unwrap();
         assert_eq!(r["ok"], true);
@@ -782,11 +1174,7 @@ mod tests {
             let srv = fake_pihole(mode, log.clone());
             let dir = tempfile::tempdir().unwrap();
             let cfgp = dir.path().join("config.toml");
-            let store = Store {
-                has: false,
-                stored: RefCell::new(vec![]),
-                fail: false,
-            };
+            let store = Store::new();
             let mut p = script(vec![true]);
             let e = go(srv.addr, &mut p, &store, &cfgp).unwrap_err();
             assert_eq!(e.code, "api", "{mode}: {e:?}");
@@ -808,5 +1196,216 @@ mod tests {
             assert!(!cfgp.exists());
             assert!(store.stored.borrow().is_empty());
         }
+    }
+
+    #[test]
+    fn pending_keyring_failure_aborts_before_patch() {
+        let log: Log = Arc::default();
+        let srv = fake_pihole("$OLD-HASH", log.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        let mut store = Store::with_primary("prior-secret");
+        store.fail_pending = true;
+        let mut p = script(vec![true, true]);
+        let e = go(srv.addr, &mut p, &store, &cfgp).unwrap_err();
+        assert_eq!(e.code, "keyring");
+        assert!(
+            !log.lock().unwrap().iter().any(|l| l.starts_with("PATCH")),
+            "must never PATCH /api/config unless pending keyring write succeeds"
+        );
+        assert_eq!(store.primary.borrow().as_deref(), Some("prior-secret"));
+        assert!(!cfgp.exists());
+    }
+
+    #[test]
+    fn lost_patch_response_when_pihole_committed_reconciles_and_promotes_new_password() {
+        let ctrl = Arc::new(Mutex::new(FaultControl {
+            active_hash: "$OLD-HASH".into(),
+            next_app_num: 0,
+            commit_first_patch: true,
+            drop_first_patch: true,
+            offline_after_first_patch: false,
+            fail_rollback_patch: false,
+            patches_seen: 0,
+            offline: false,
+        }));
+        let log: Log = Arc::default();
+        let srv = fault_pihole(ctrl, log.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        let store = Store::with_primary("prior-secret");
+        let mut p = script(vec![true, true]);
+
+        let r = go(srv.addr, &mut p, &store, &cfgp).unwrap();
+        assert_eq!(r["ok"], true);
+        assert_eq!(store.primary.borrow().as_deref(), Some("app-secret-1"));
+        assert_eq!(store.pending_history.borrow().as_slice(), ["app-secret-1"]);
+        assert!(
+            store.pending.borrow().is_none(),
+            "pending slot cleared after verified promotion"
+        );
+        assert!(cfgp.exists());
+        assert!(
+            p.said
+                .iter()
+                .any(|l| l.contains("rotation response was lost")),
+            "user told reconciliation succeeded: {:?}",
+            p.said
+        );
+    }
+
+    #[test]
+    fn lost_patch_response_when_pihole_did_not_commit_verifies_prior_and_clears_pending() {
+        let ctrl = Arc::new(Mutex::new(FaultControl {
+            active_hash: "$OLD-HASH".into(),
+            next_app_num: 0,
+            commit_first_patch: false,
+            drop_first_patch: true,
+            offline_after_first_patch: false,
+            fail_rollback_patch: false,
+            patches_seen: 0,
+            offline: false,
+        }));
+        let log: Log = Arc::default();
+        let srv = fault_pihole(ctrl, log.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        let store = Store::with_primary("prior-secret");
+        let mut p = script(vec![true, true]);
+
+        let e = go(srv.addr, &mut p, &store, &cfgp).unwrap_err();
+        assert_eq!(e.code, "api", "PATCH transport error surfaced: {e:?}");
+        assert_eq!(
+            store.primary.borrow().as_deref(),
+            Some("prior-secret"),
+            "prior primary keyring secret stays intact"
+        );
+        assert_eq!(store.pending_history.borrow().as_slice(), ["app-secret-1"]);
+        assert!(
+            store.pending.borrow().is_none(),
+            "confirmed uncommitted rotation clears pending slot"
+        );
+        assert!(!cfgp.exists());
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.starts_with("POST /api/auth") && l.contains("prior-secret")),
+            "reconciliation tested prior password against Pi-hole"
+        );
+    }
+
+    #[test]
+    fn crash_during_patch_preserves_pending_and_next_setup_recovers_committed_password() {
+        let ctrl = Arc::new(Mutex::new(FaultControl {
+            active_hash: "$OLD-HASH".into(),
+            next_app_num: 0,
+            commit_first_patch: true,
+            drop_first_patch: true,
+            offline_after_first_patch: true,
+            fail_rollback_patch: false,
+            patches_seen: 0,
+            offline: false,
+        }));
+        let log: Log = Arc::default();
+        let srv = fault_pihole(ctrl.clone(), log.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        let store = Store::with_primary("prior-secret");
+
+        // Run 1: Pi-hole commits $HASH-1, drops the connection, and stays
+        // offline during in-run reconciliation (simulating a crash/disconnect).
+        let mut p1 = script(vec![true, true]);
+        let e = go(srv.addr, &mut p1, &store, &cfgp).unwrap_err();
+        assert!(
+            e.detail.contains("pending app password kept in keyring"),
+            "{e:?}"
+        );
+        assert_eq!(
+            store.pending.borrow().as_deref(),
+            Some("app-secret-1"),
+            "pending candidate survives crash in keyring only"
+        );
+        assert_eq!(store.primary.borrow().as_deref(), Some("prior-secret"));
+        assert!(!cfgp.exists());
+
+        // Run 2: Pi-hole comes back online; setup reconciles the pending slot
+        // after pin acceptance and promotes app-secret-1 without needing a new
+        // rotation or web password.
+        ctrl.lock().unwrap().offline = false;
+        let mut p2 = script(vec![true]);
+        let r = go(srv.addr, &mut p2, &store, &cfgp).unwrap();
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["recovered"], true);
+        assert_eq!(store.primary.borrow().as_deref(), Some("app-secret-1"));
+        assert!(store.pending.borrow().is_none());
+        assert!(cfgp.exists());
+    }
+
+    #[test]
+    fn crash_during_patch_preserves_pending_and_next_setup_clears_uncommitted_password() {
+        let ctrl = Arc::new(Mutex::new(FaultControl {
+            active_hash: "$OLD-HASH".into(),
+            next_app_num: 0,
+            commit_first_patch: false,
+            drop_first_patch: true,
+            offline_after_first_patch: true,
+            fail_rollback_patch: false,
+            patches_seen: 0,
+            offline: false,
+        }));
+        let log: Log = Arc::default();
+        let srv = fault_pihole(ctrl.clone(), log.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        let store = Store::with_primary("prior-secret");
+
+        // Run 1: Pi-hole does NOT commit, drops the connection, and goes offline.
+        let mut p1 = script(vec![true, true]);
+        let _ = go(srv.addr, &mut p1, &store, &cfgp).unwrap_err();
+        assert_eq!(store.pending.borrow().as_deref(), Some("app-secret-1"));
+        assert_eq!(store.primary.borrow().as_deref(), Some("prior-secret"));
+
+        // Run 2: Pi-hole is reachable again. Pending candidate fails auth,
+        // prior-secret succeeds, pending is cleared, and setup rotates cleanly
+        // to app-secret-2.
+        ctrl.lock().unwrap().offline = false;
+        let mut p2 = script(vec![true, true]);
+        let r = go(srv.addr, &mut p2, &store, &cfgp).unwrap();
+        assert_eq!(r["ok"], true);
+        assert!(r.get("recovered").is_none());
+        assert_eq!(store.primary.borrow().as_deref(), Some("app-secret-2"));
+        assert!(store.pending.borrow().is_none());
+        assert!(cfgp.exists());
+    }
+
+    #[test]
+    fn failed_rollback_after_primary_store_error_retains_pending_password() {
+        let ctrl = Arc::new(Mutex::new(FaultControl {
+            active_hash: "$OLD-HASH".into(),
+            next_app_num: 0,
+            commit_first_patch: true,
+            drop_first_patch: false,
+            offline_after_first_patch: false,
+            fail_rollback_patch: true,
+            patches_seen: 0,
+            offline: false,
+        }));
+        let log: Log = Arc::default();
+        let srv = fault_pihole(ctrl, log);
+        let dir = tempfile::tempdir().unwrap();
+        let cfgp = dir.path().join("config.toml");
+        let mut store = Store::with_primary("prior-secret");
+        store.fail = true;
+        let mut p = script(vec![true, true]);
+
+        let e = go(srv.addr, &mut p, &store, &cfgp).unwrap_err();
+        assert_eq!(e.code, "keyring");
+        assert_eq!(
+            store.pending.borrow().as_deref(),
+            Some("app-secret-1"),
+            "when rollback fails, pending keyring slot MUST be retained so the active password is not lost"
+        );
+        assert!(!cfgp.exists());
     }
 }

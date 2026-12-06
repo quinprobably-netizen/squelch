@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "qqq.squelch",
   "name": "squelch",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "qqq",
   "license": "MIT",
   "description": "Wi-Fi and network panel that tells the truth about DNS: the resolver in use, Pi-hole health and a day of queries, with safe failover and passive Wi-Fi",

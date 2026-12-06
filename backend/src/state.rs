@@ -265,6 +265,9 @@ pub struct PiholeOut {
     pub health: &'static str,
     /// Why, in a short sentence; empty when `ok` or `unknown`.
     pub health_reason: String,
+    /// True when the pinned TLS check (probe or API poll) saw a different
+    /// certificate at the Pi-hole's address. Surfaced separately from failover.
+    pub tls_mismatch: bool,
     /// The last canary answered 0.0.0.0 (true) or did not (false).
     pub canary_blocked: Option<bool>,
     pub today: TodayOut,
@@ -756,10 +759,10 @@ pub fn build_state(i: &Inputs<'_>, seq: u64, heartbeat: bool) -> State {
             // What is in use while failed over, what would be otherwise.
             fallback: if i.failover.active() {
                 i.fallback_in_use
-                    .unwrap_or(i.cfg.failover.fallback)
+                    .unwrap_or_else(|| i.cfg.failover.effective_fallback())
                     .as_str()
             } else {
-                i.cfg.failover.fallback.as_str()
+                i.cfg.failover.effective_fallback().as_str()
             },
             active: i.failover.active(),
             since: i.failover.since(),
@@ -875,6 +878,8 @@ pub fn build_state(i: &Inputs<'_>, seq: u64, heartbeat: bool) -> State {
         },
         health,
         health_reason,
+        tls_mismatch: i.api_state.is_some_and(ApiLiveness::is_mismatch)
+            || (configured && i.api.status == "tls"),
         canary_blocked,
         today: TodayOut {
             total,
@@ -1266,7 +1271,7 @@ mod tests {
                      "uuid": "10e2035e-2c2c-3815-ab60-f18f6b0e39d5",
                      "detail": "uses router DNS (automatic)"}
                 ],
-                "failover": {"enabled": true, "fallback": "router", "active": false, "since": 0, "reason": ""},
+                "failover": {"enabled": true, "fallback": "quad9", "active": false, "since": 0, "reason": ""},
                 "manualOverride": false,
                 "bypassed": false,
                 "resolvedFallback": ""
@@ -1275,7 +1280,7 @@ mod tests {
                 "configured": true, "address": "192.168.1.153",
                 "adminUrl": "https://192.168.1.153/admin/", "reachable": true,
                 "latencyMs": 3.0, "blocking": "enabled", "pauseRemainingS": 0, "api": "ok",
-                "health": "ok", "healthReason": "", "canaryBlocked": true,
+                "health": "ok", "healthReason": "", "tlsMismatch": false, "canaryBlocked": true,
                 "today": {"total": 1204, "blocked": 164, "percent": 13.6, "selfQueries": 0},
                 "history": [{"t": 1794034800, "total": 40, "blocked": 6}],
                 "historySpanS": 600,
@@ -2444,17 +2449,17 @@ mod tests {
         let mut f = fixture();
         assert_eq!(
             build(&f).dns.failover.fallback,
-            "router",
-            "configured, nothing in use"
+            "quad9",
+            "default fallback is authenticated quad9 DoT"
         );
-        f.fo.adopt(1_794_000_000, "Pi-hole not answering; this router is not the one the profile was pinned on, using quad9");
-        f.fallback_in_use = Some(Fallback::Quad9);
+        f.fo.adopt(1_794_000_000, "Pi-hole not answering; gateway IP/MAC hint differs or is unknown, using quad9 DoT");
+        f.fallback_in_use = Some(Fallback::Cloudflare);
         f.engaged_iface = Some("wlp7s0".into());
-        f.resolver.links[0].servers = vec!["9.9.9.9".parse().unwrap()];
+        f.resolver.links[0].servers = vec!["1.1.1.1".parse().unwrap()];
         let st = build(&f);
         assert!(st.dns.failover.active);
         assert_eq!(
-            st.dns.failover.fallback, "quad9",
+            st.dns.failover.fallback, "cloudflare",
             "what is really running, not what was configured"
         );
         assert!(st.dns.failover.reason.contains("quad9"));
@@ -2462,7 +2467,37 @@ mod tests {
         assert_eq!(st.dns.mode_source, "runtime-failover");
         // Unknown in-use value (an adopted failover we could not identify).
         f.fallback_in_use = None;
-        assert_eq!(build(&f).dns.failover.fallback, "router");
+        assert_eq!(build(&f).dns.failover.fallback, "quad9");
+    }
+
+    #[test]
+    fn tls_mismatch_is_surfaced_separately_from_failover() {
+        let mut f = fixture();
+        f.probes.clear();
+        f.probes.push_back(ProbeRec {
+            t: 1_794_000_000.0,
+            ok: false,
+            ms: None,
+            blocked: false,
+        });
+        f.probes.push_back(ProbeRec {
+            t: 1_794_000_015.0,
+            ok: false,
+            ms: None,
+            blocked: false,
+        });
+        f.api_state = Some(ApiLiveness::Mismatch);
+        f.fo.adopt(
+            1_794_000_030,
+            "Pi-hole not answering; web API presented a different certificate",
+        );
+        f.fallback_in_use = Some(Fallback::Quad9);
+        f.engaged_iface = Some("wlp7s0".into());
+        let st = build(&f);
+        assert!(st.pihole.tls_mismatch);
+        assert!(st.dns.failover.active);
+        assert_eq!(st.dns.failover.fallback, "quad9");
+        assert!(st.pihole.health_reason.contains("different certificate"));
     }
 
     #[test]

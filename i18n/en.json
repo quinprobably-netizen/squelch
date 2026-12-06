@@ -264,6 +264,7 @@
   "failover.active": "using %1",
   "failover.activeSince": "using %1 since %2",
   "failover.state": "State",
+  "failover.tls": "Certificate",
 
   "net.title": "Nearby",
   "net.scanTip": "Scan  (r)",

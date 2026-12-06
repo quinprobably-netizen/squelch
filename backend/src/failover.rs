@@ -44,9 +44,10 @@ pub struct Obs {
     pub pihole_ok: bool,
     /// Gateway probe result; only meaningful when the Pi-hole is in trouble.
     pub gateway_ok: Option<bool>,
-    /// The Pi-hole's pinned web API answered while its DNS did not. The host
-    /// is alive, so this smells of packet loss or spoofed replies, not an
-    /// outage: do not fail over (yet).
+    /// The Pi-hole's pinned web API completed a pinned TLS handshake while its
+    /// DNS did not (`ApiLiveness::Alive`). Only a verified pinned response
+    /// proves the host is alive and vetoes failover; a pin mismatch or other
+    /// unverified response leaves this false so failover is not blocked.
     pub api_alive: bool,
 }
 
@@ -668,5 +669,39 @@ mod tests {
         r.fail();
         r.fail();
         assert_eq!(r.fail(), Decision::Engage);
+    }
+
+    #[test]
+    fn non_alive_api_does_not_veto_failover() {
+        let mut r = Rig::new();
+        // Even if a prior cycle had api_alive=true, once only an unverified
+        // response arrives (api_alive=false, e.g. TLS pin mismatch), failover
+        // engages as soon as the failure window is met.
+        for _ in 0..3 {
+            r.t += 15_000;
+            assert_eq!(
+                r.f.observe(&Obs {
+                    now_ms: r.t,
+                    link: r.link.clone(),
+                    eligible: true,
+                    pihole_ok: false,
+                    gateway_ok: Some(true),
+                    api_alive: true,
+                }),
+                Decision::Idle
+            );
+        }
+        r.t += 15_000;
+        assert_eq!(
+            r.f.observe(&Obs {
+                now_ms: r.t,
+                link: r.link.clone(),
+                eligible: true,
+                pihole_ok: false,
+                gateway_ok: Some(true),
+                api_alive: false,
+            }),
+            Decision::Engage
+        );
     }
 }
