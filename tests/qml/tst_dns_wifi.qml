@@ -70,6 +70,107 @@ Item {
       tryVerify(function() { return hub.cardOpaque })
     }
 
+    // No test leaves a running action or a pending "Forgetting" to the next.
+    function cleanup() {
+      for (var i = 0; i < 8; i++) {
+        wait(50)  // a queued action starts a turn later
+        if (Harness.activeAction() === null) break
+        Harness.activeAction().complete(0, "{\"ok\":true}")
+      }
+      hub.setPending({ connectId: "", forgetUuid: "", disconnecting: false })
+    }
+
+    function openWifi() {
+      hub.openView("wifi", false)
+      finishAction(0, "{\"ok\":true}")
+      hub.setPending({ scanUntilMs: 0 })  // or the Scan stop is still busy
+      Harness.clearLogs()
+    }
+
+    // A saved nearby network that has a row below it.
+    function savedIndex() {
+      for (var i = 0; i < hub.netList.length - 1; i++) {
+        if (hub.netList[i].known && hub.netList[i].uuid !== "") return i
+      }
+      return -1
+    }
+
+    function forgetRan() {
+      var p = Harness.activeAction()
+      return p !== null && p.command.indexOf("forget") >= 0
+    }
+
+    // Enter as the panel hears it, past the key's repeat gap.
+    function pressEnter() {
+      wait(100)
+      findKeyCatcher().activateRequested()
+    }
+
+    function armSaved() {
+      var i = savedIndex()
+      verify(i >= 0, "a saved network with a row below it")
+      hub.setCursor("net:" + i, 0)
+      hub.deleteKey()
+      compare(hub.armedUuid, hub.netList[i].uuid)
+      hub.armedAt = Date.now() - 500
+      return i
+    }
+
+    function test_forget_disarms_when_the_keyboard_moves_the_cursor() {
+      openWifi()
+      var i = armSaved()
+      findKeyCatcher().moveRequested(0, 1)
+      compare(hub.cursor.row, "net:" + (i + 1))
+      compare(hub.armedUuid, "", "moving away disarms")
+      pressEnter()
+      verify(!forgetRan(), "Enter on another network must not forget the one left")
+    }
+
+    function test_forget_disarms_when_the_pointer_moves_the_cursor() {
+      openWifi()
+      var i = armSaved()
+      hub.setCursor("net:" + i, 0)
+      compare(hub.armedUuid, hub.netList[i].uuid, "still on its own row: stays armed")
+      hub.setCursor("net:" + (i + 1), 0)
+      compare(hub.armedUuid, "", "moving away disarms")
+    }
+
+    function test_enter_off_the_armed_row_activates_the_cursor_row() {
+      openWifi()
+      hub.setCursor("scan", 0)
+      // Armed without the cursor on it, as when the list reorders under it.
+      hub.armForgetUuid(hub.netList[savedIndex()].uuid)
+      hub.armedAt = Date.now() - 500
+      pressEnter()
+      verify(!forgetRan(), "Enter off the armed row must not forget")
+      compare(hub.armedUuid, "")
+      // the row under the cursor was activated
+      compare(finishAction().command, [hub.bin, "wifi", "scan"])
+    }
+
+    function test_enter_on_the_armed_row_still_forgets() {
+      openWifi()
+      var i = armSaved()
+      var uuid = hub.netList[i].uuid
+      pressEnter()
+      compare(finishAction().command, [hub.bin, "wifi", "forget", uuid])
+    }
+
+    function test_card_right_click_then_enter_forgets_the_connection_in_use() {
+      openWifi()
+      hub.setCursor("scan", 0)
+      var areas = walk(hub, function(n) {
+        return n.visible && n.acceptedButtons === Qt.RightButton && n.hoverEnabled === true
+      })
+      compare(areas.length, 1, "the card's secondary-click area")
+      areas[0].clicked(null)
+      compare(hub.armedUuid, hub.view.link.uuid)
+      compare(hub.cursor.row, "card", "the click takes the cursor to the card")
+      hub.armedAt = Date.now() - 500
+      pressEnter()
+      compare(finishAction().command, [hub.bin, "wifi", "forget", hub.view.link.uuid])
+    }
+
     function test_dns_view_choices_confirm_pin_tls_and_admin() {
       hub.openView("dns", false)
       compare(hub.page, "dns")

@@ -251,3 +251,22 @@ test("Esc steps back one level: armed Forget, confirm, passphrase, the drill-dow
   assert.equal(Model.escapeStep({ view: "main" }), "close")
   assert.equal(Model.escapeStep({}), "close")
 })
+
+// ---- an armed Forget and the cursor ---------------------------------------
+
+test("an armed Forget is under the cursor only on its own row, shown", () => {
+  const nets = [{ uuid: "a" }, { uuid: "b" }, { uuid: "" }]
+  const at = (row) => ({ row: row, item: 0 })
+  assert.equal(Model.cursorUuid(at("net:1"), nets, "link"), "b")
+  assert.equal(Model.cursorUuid(at("card"), nets, "link"), "link")
+  assert.equal(Model.cursorUuid(at("scan"), nets, "link"), "")
+  assert.equal(Model.cursorUuid(at("net:9"), nets, "link"), "")
+
+  assert.equal(Model.cursorOnArmed("a", true, at("net:0"), nets, "link"), true)
+  assert.equal(Model.cursorOnArmed("a", true, at("net:1"), nets, "link"), false, "moved to another network")
+  assert.equal(Model.cursorOnArmed("a", true, at("scan"), nets, "link"), false)
+  assert.equal(Model.cursorOnArmed("a", false, at("net:0"), nets, "link"), false, "no cursor on screen")
+  assert.equal(Model.cursorOnArmed("a", true, at("net:0"), [nets[1], nets[0]], "link"), false, "the list reordered under it")
+  assert.equal(Model.cursorOnArmed("link", true, at("card"), nets, "link"), true)
+  assert.equal(Model.cursorOnArmed("", true, at("net:2"), nets, "link"), false, "nothing armed")
+})

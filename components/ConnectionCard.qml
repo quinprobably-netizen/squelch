@@ -45,7 +45,11 @@ Item {
       anchors.fill: parent
       hoverEnabled: true
       acceptedButtons: Qt.RightButton
-      onClicked: card.hub.armForgetUuid(card.info.uuid)
+      onClicked: {
+        // The cursor comes along, so that Enter answers the question.
+        if (card.info.canDisconnect) card.hub.setCursor("card", 0)
+        card.hub.armForgetUuid(card.info.uuid)
+      }
 
       PanelToolTip {
         visible: area.containsMouse && card.info.uuid !== "" && !card.armed && card.info.kind === "wifi"

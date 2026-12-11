@@ -2506,6 +2506,21 @@ function escapeStep(ctx) {
   return "close"
 }
 
+// The UUID of the connection under the cursor: the card's (the one in use,
+// linkUuid) or a nearby row's; "" anywhere else.
+function cursorUuid(cursor, nets, linkUuid) {
+  if (cursor.row === "card") return linkUuid || ""
+  if (cursor.row.indexOf("net:") !== 0) return ""
+  var net = (nets || [])[parseInt(cursor.row.substring(4), 10)]
+  return net && net.uuid ? net.uuid : ""
+}
+
+// Whether the cursor, shown, is on the network whose Forget is up. Enter may
+// confirm only then.
+function cursorOnArmed(armedUuid, cursorActive, cursor, nets, linkUuid) {
+  return !!armedUuid && cursorActive && cursorUuid(cursor, nets, linkUuid) === armedUuid
+}
+
 // ------------------------------------------------------------ keyboard
 
 // The focusable rows in order, top to bottom, each with the items that
@@ -2680,6 +2695,7 @@ if (typeof module !== "undefined") {
     argvConnect: argvConnect, argvDown: argvDown, argvForget: argvForget, argvScan: argvScan,
     argvRadio: argvRadio, argvPortal: argvPortal, argvTerminal: argvTerminal, argvOpenUrl: argvOpenUrl,
     argvCopy: argvCopy, argvWatchdog: argvWatchdog, parseResult: parseResult, failure: failure, verifyNote: verifyNote,
+    cursorUuid: cursorUuid, cursorOnArmed: cursorOnArmed,
     focusRows: focusRows, rowIndex: rowIndex, initialCursor: initialCursor, moveFocus: moveFocus,
     settleCursor: settleCursor, freshGate: freshGate
   }

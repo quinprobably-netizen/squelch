@@ -356,6 +356,14 @@ Panel {
   }
   onRowsSigChanged: pointerGate.reset()
 
+  // An armed Forget does not outlive the cursor's visit to its network,
+  // whether the keyboard or the pointer moved it.
+  onCursorChanged: if (armedUuid !== "" && !cursorOnArmed()) disarmForget()
+
+  function cursorOnArmed() {
+    return Model.cursorOnArmed(armedUuid, cursorActive, cursor, netList, view.link.uuid)
+  }
+
   function has(row, item) {
     return cursorActive && cursor.row === row && (item === undefined || cursor.item === item)
   }
@@ -474,12 +482,7 @@ Panel {
   // use, on the card, included), and a second press confirms.
   function deleteKey() {
     if (!cursorActive) return
-    var uuid = ""
-    if (cursor.row === "card") uuid = view.link.uuid
-    else if (cursor.row.indexOf("net:") === 0) {
-      var net = netList[parseInt(cursor.row.substring(4), 10)]
-      if (net) uuid = net.uuid
-    }
+    var uuid = Model.cursorUuid(cursor, netList, view.link.uuid)
     if (uuid === "") return
     if (armedUuid !== "" && armedUuid === uuid) {
       // Asked, and answered by a new press, not by the repeat of the first.
@@ -1368,9 +1371,14 @@ Panel {
       }
       onActivateRequested: {
         if (!root.fresh("activate")) return
-        if (root.armedUuid !== "") {
+        if (root.cursorOnArmed()) {
           if (Date.now() - root.armedAt > 400) root.confirmForget()
-        } else if (root.cursorActive) root.activateCursor()
+          return
+        }
+        // A Forget the cursor is not on is dropped, and Enter does what it
+        // says where the cursor is.
+        root.disarmForget()
+        if (root.cursorActive) root.activateCursor()
       }
       onCloseRequested: if (root.fresh("esc")) root.handleEscape()
       onTabRequested: function(direction) { root.switchPanel(direction) }
