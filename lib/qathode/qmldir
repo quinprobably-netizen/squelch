@@ -1,0 +1,21 @@
+singleton Phos 1.0 Phos.qml
+GlowText 1.0 GlowText.qml
+BlockText 1.0 BlockText.qml
+SegmentStrip 1.0 SegmentStrip.qml
+Frame 1.0 Frame.qml
+Rule 1.0 Rule.qml
+KeyLine 1.0 KeyLine.qml
+NoCarrier 1.0 NoCarrier.qml
+PowerOn 1.0 PowerOn.qml
+Txt 1.0 Txt.qml
+Caps 1.0 Caps.qml
+Mark 1.0 Mark.qml
+Kv 1.0 Kv.qml
+ActionButton 1.0 ActionButton.qml
+BarStrip 1.0 BarStrip.qml
+PageTabs 1.0 PageTabs.qml
+DashLine 1.0 DashLine.qml
+AlertRow 1.0 AlertRow.qml
+Glance 1.0 Glance.qml
+DetailHeader 1.0 DetailHeader.qml
+OfflineCard 1.0 OfflineCard.qml

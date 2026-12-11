@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Resident memory of the panel, offscreen with software rendering (what a GPU
+# would hold in VRAM counts as RAM here). Median VmRSS of N runs (default 7),
+# 2.6 s after each case is up, against a bare window with the same imports:
+#   tools/memory [runs]
+# Cases: the bar widget with its service (panel closed), the panel open on
+# its first page, and open on the Wi-Fi, DNS and watchdog pages.
+set -u
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+runs="${1:-7}"
+fx="$root/tests/fixtures"
+ui="$(mktemp -d)"
+trap 'rm -rf "$ui"' EXIT
+for v in wifi dns watchdog; do printf '{"view":"%s"}\n' "$v" >"$ui/$v.json"; done
+one() {
+  QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_SCALE_FACTOR=1 QML_XHR_ALLOW_FILE_READ=1 \
+    QT_FORCE_STDERR_LOGGING=1 /usr/bin/qml6 -I "$root/tools/harness/imports" "$root/tools/harness/Mem.qml" -- "$@" 2>&1 \
+    | sed -n 's/.*MEM rss_kb=\([0-9]*\).*/\1/p'
+}
+median() { sort -n | awk '{a[NR]=$1} END {print a[int((NR+1)/2)]}'; }
+measure() {
+  local label="$1"; shift
+  local vals; vals="$(for _ in $(seq "$runs"); do one "$@"; done)"
+  local m; m="$(median <<<"$vals")"
+  printf '  %-24s %7s kB   (%s)\n' "$label" "$m" "$(tr '\n' ' ' <<<"$vals" | sed 's/ $//')" >&2
+  echo "$m"
+}
+bare="$(measure "bare window" "$fx/healthy.json" bare)"
+closed="$(measure "closed" "$fx/healthy.json" closed)"
+open="$(measure "open" "$fx/healthy.json" open)"
+wifi="$(measure "open, wifi" "$fx/healthy.json" open "$ui/wifi.json")"
+dns="$(measure "open, dns" "$fx/healthy.json" open "$ui/dns.json")"
+wd="$(measure "open, watchdog" "$fx/watchdog-rest.json" open "$ui/watchdog.json")"
+echo "over the bare window: closed +$(( closed - bare )) kB, open +$(( open - bare )) kB, wifi +$(( wifi - bare )) kB, dns +$(( dns - bare )) kB, watchdog +$(( wd - bare )) kB"
