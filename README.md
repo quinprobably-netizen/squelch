@@ -8,42 +8,51 @@ Formerly **qnet** (renamed 2026-12-01). The first start moves `~/.config/qnet`,
 `~/.local/state/qnet`, `$XDG_RUNTIME_DIR/qnet` and the `qnet` keyring entry to
 the squelch names. The Pi-hole canary keeps its old name, `qnet-canary.invalid`.
 
-- **Main view, "the Route":** PC → AP → Pi-hole → upstream, with live figures on
-  each hop.
-  - Blocked queries drain into the Pi-hole node.
-  - Paused, failover, bypass, unreachable, degraded and offline each show on
-    the route itself.
-  - A node opens its view: the AP node Wi-Fi, the Pi-hole node the Watchdog
-    when the Pi-hole is a qberrypi (it carries the number of calls waiting;
-    otherwise it opens DNS), the upstream node DNS (it carries the leak count).
-  - Below the route: Pause blocking 5 min (`p`), and the IP line.
-- **Wi-Fi view** (click the AP node, or `2`): an active-connection card and the
-  nearby list. Opening it scans only if the last scan is more than 60 s old.
-- **DNS view** (click the upstream node, or `1`; the Pi-hole node too when it
-  has no watchdog):
-  - the resolver chain, systemd-resolved → Pi-hole → upstreams;
-  - the resolver choice (leaving the Pi-hole asks first);
-  - leaks with Pin, failover, and Admin.
-- **Watchdog view** (qberrypi only: click the Pi-hole node, or `3`; IPC
-  `view watchdog`): a patch bay of the Pi's devices.
-  - Each device is a column of three jacks, ADS PASS above, its line in the
-    middle, BLOCKED below, with its name on a strip and one word under it:
-    BLOCKED, PASS, ALWAYS, FIXED, or the time its gate has left. A dotted wire
-    is the normal wiring, a cord is a device patched by hand, an amber cord is
-    a gate, the router and the Pi are riveted. The slot at the left is NORMAL:
-    it flips the default between BLOCKED and ADS PASS (to ADS PASS it asks
-    first and says how many devices lose ad blocking). Eight jacks make a bay;
-    past 16 devices two bays show and the wheel, or the pager, moves one.
-  - Along the top, a lamp for each kind of alert; under the board, the calls
-    waiting, newest first, with Dismiss all.
-  - A column opens its ticket: the name (24 characters, kept on this PC), the
-    address, MAC, host name and when it was first seen, BLOCKED or ADS PASS,
-    a gate for 5, 30 or 60 minutes, Mark known or Forget. A call opens its
-    trouble ticket: what rang, which device, what it means, Dismiss (which
-    clears the Pi's screen too). Enter does the same from the keyboard.
-  - The foot sets or clears the PIN of the Pi's screen: four digits, sent to
+The panel is drawn in the Phosphor language (the vendored qathode kit in
+`lib/qathode`, `VERSION` names its commit) on the family's 380 px card. The
+metaphor is a switchboard: jacks patched by lines.
+
+- **Glance first:** a block headline names the line DNS is patched to
+  (`PI .153`, `PAUSE`, `NOT PI`, `AUTO`, `NONE`, `NO NET`; fault red when it is
+  urgent), the network and its signal strip sit at its right, and at most three
+  attention rows follow (fault, warn, note), each opening its page.
+- **Pages** (`←→` or `1`–`4`, the tabs under the glance): every opening starts
+  on ROUTE, or on WI-FI when there is no link, with the cursor hidden; the
+  first `↑↓` shows it.
+  - **ROUTE:** THIS PC → WI-FI (or WIRED) → PI-HOLE → RESOLVER as jacks and
+    patch lines (solid carries queries, dashed is broken, dotted is idle). A
+    jack opens its page: the access point Wi-Fi, the Pi-hole the Watchdog
+    when it is a qberrypi (it carries the number of alerts) or else DNS, the
+    resolver DNS (it carries the leak count). Under it: the line's state in
+    words, its one fix, the day's queries and blocked share, Pause blocking 5
+    min (`p`), the address (Enter copies it).
+  - **WI-FI:** the radio, the line in use (Disconnect, Share QR, Speed test),
+    Scan (`r`), and the networks nearby; the passphrase is asked in place.
+    Delete, `x` or a right click asks to forget a saved network; Enter on that
+    row, or Delete again, answers. Entering it scans only if the last scan is
+    more than 60 s old.
+  - **DNS:** the resolver chain top to bottom (systemd-resolved → Pi-hole →
+    upstreams), the resolver choice (leaving the Pi-hole asks first; from the
+    keyboard the question opens on Cancel), leaks with Pin and Pin all,
+    failover, the certificate, Admin.
+  - **WATCHDOG** (qberrypi only; IPC `view watchdog`): the alerts waiting,
+    newest first, with Dismiss all; every device, in an order held while the
+    panel is open; the default for devices (to "ads allowed" asks first and
+    says how many devices it changes); the Pi's screen lock. A device opens its
+    page: its name (24 characters, kept on this PC), ads blocked or allowed,
+    ads allowed for 5, 30 or 60 minutes, Mark known or Forget device. An alert
+    opens its page: what it is, who it is about, why it matters, Dismiss
+    (which clears the Pi's screen too), Mark known, Open device. Dismiss all,
+    Forget device and Clear PIN ask twice. The PIN is four digits, sent to
     `squelch watchdog pin set` on stdin and kept only as a hash.
-  - The card is 520 px wide while this view is up (the board is 488).
+- **NO CARRIER:** when `squelch watch` stops answering the whole card says so
+  in one sentence, with one fix: Start squelch now (Enter).
+- **Bar:** the link glyph over the kit's segment strip (signal, lit in warn or
+  fault by the worst attention row; it sweeps while a request is pending).
+- **Keys:** the key line at the foot always says what they do. Esc steps back
+  one level (an armed question, the DNS confirm, the passphrase, a detail),
+  then closes; Backspace goes back to the route; Tab moves to the next bar
+  panel.
 - **Failover:** when the Pi-hole stops answering (≥30 s, and its pinned API is
   also dead), the *runtime* DNS switches to the trusted router or Quad9. It
   switches back on recovery. The saved profile is never written.
@@ -131,7 +140,7 @@ squelch watchdog pin clear      # take the PIN off the running Pi
 device; it is not `block`, which is the exempt-by-default mode's block list. In
 that mode the block list decides, so use `block` and `unblock` there.
 
-- IPC: `omarchy-shell qqq.squelch toggle | open | close | view <main|wifi|dns|watchdog>`.
+- IPC: `omarchy-shell qqq.squelch toggle | open | close | view <route|wifi|dns|watchdog>` (`main` is the route's old name).
 - Keybinding: `SUPER + CTRL + N`, rebound in `~/.config/hypr/bindings.lua`.
 - Run cargo from inside `backend/`, or `.cargo/config.toml` is skipped and
   `backend/target` lands in the watched plugin tree.
@@ -139,20 +148,21 @@ that mode the block list decides, so use `block` and `unblock` there.
 ## Offscreen shots
 
 ```
-tools/shot [--scale N] <fixture.json> <out.png> [ui.json]
+tools/shot [--scale N] [--theme DIR] <fixture.json> <out.png> [ui.json]
 tools/shot --scale 2 tests/fixtures/healthy.json docs/shots/x.png tools/harness/ui/wifi.json
 ```
 
 Renders the whole panel to a PNG without the shell (`/usr/bin/qml6`, offscreen,
 software). `Panel.qml`, `SquelchService.qml` and `components/` are the real ones;
 what the shell provides (`qs.Ui`, `qs.Commons`, `Quickshell`, `Quickshell.Io`)
-is a stub in `tools/harness/imports/`: the Amethyst colours, JetBrainsMono Nerd
-Font at the shell's `Style.font` sizes, `i18n/en.json` for the words, motion off
-(so a shot repeats byte for byte). The card is drawn as the real KeyboardPanel
-draws it, on the page colour with a 24 px margin: as wide as the panel asks for
-(488 px; 520 px on the watchdog view), minus 2 x (14 px of padding + 2 px of
-border) for its content column (456 px, and 488 px for the board). `--scale 2`
-gives the 2x of the mockup stills.
+is a stub in `tools/harness/imports/`: the colours of a theme's `colors.toml`
+(`--theme`, default `tests/fixtures/themes/grey-hour`), JetBrainsMono Nerd Font
+at the shell's `Style.font` sizes, `i18n/en.json` for the words, motion off (so
+a shot repeats byte for byte). The card is drawn as the real KeyboardPanel
+draws it, on the page colour with a 24 px margin, 380 px wide; its content is
+built on the first open, as in the shell. `--scale 2` gives the 2x of the
+mockup stills. `tools/memory [runs]` loads the panel shut and open on each
+page and prints the median VmRSS over a bare window.
 
 - **Fixture:** a full state JSON. The fake `squelch watch` (the `Process` stub) says
   it as its one state line. Its unix times are moved by `now - 1794122700` (the
@@ -160,7 +170,8 @@ gives the 2x of the mockup stills.
   number over 1e9 named `*Unix`, `*At`, `*Until`, `*Since`, `since`, `until` or
   `t`; `seq`, `lastScanAgeS`, `pauseRemainingS` and the like are relative and stay.
   Any other command (an action) is logged and answers `{"ok":true}`.
-- **ui.json:** `{"view": "main|dns|wifi|watchdog", "call": [["functionName", arg, …], …]}`.
+- **ui.json:** `{"view": "main|dns|wifi|watchdog", "call": [["functionName", arg, …], …], "down": true, "bar": true}`.
+  `down` shows NO CARRIER; `bar` grabs the bar widget instead of the card.
   `view` runs `openView(view, false)` (as the IPC does, so the keyboard cursor
   shows); each `call` runs `functionName(args)` on the panel, in order. A view
   that does not open, or an unknown function, fails. `{"call": [["openView",

@@ -36,8 +36,6 @@ test("answeredBy and signalDbm", () => {
   const s = state("healthy")
   assert.deepEqual(s.pihole.answeredBy, { blocklist: 164, cache: 470, forwarded: 570 })
   assert.deepEqual(Model.normalizeState({}).pihole.answeredBy, { blocklist: 0, cache: 0, forwarded: 0 })
-  assert.deepEqual(Model.answeredShares(s.pihole.answeredBy), { blocklist: 14, cache: 39, forwarded: 47 })
-  assert.deepEqual(Model.answeredShares({ blocklist: 0, cache: 0, forwarded: 0 }), { blocklist: 0, cache: 0, forwarded: 0 })
   assert.equal(state("dbm").link.signalDbm, -58)
   assert.equal(state("healthy").link.signalDbm, null)
   for (const bad of [5, 0, -500, "x", null]) assert.equal(Model.normalizeState({ link: { signalDbm: bad } }).link.signalDbm, null, String(bad))

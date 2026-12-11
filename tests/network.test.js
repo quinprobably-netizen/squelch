@@ -103,14 +103,7 @@ test("the bar icon turns urgent for a restricted link and for DNS that went wron
   assert.equal(Model.barTip(view("offline")), "")
 })
 
-// ---- footer --------------------------------------------------------------
 
-test("the footer is the address and the gateway, with stable placeholders", () => {
-  assert.equal(Model.ipFooter(view("healthy")).text, "192.168.1.242 · gw 192.168.1.1")
-  assert.equal(Model.ipFooter(view("offline")).text, "-- · gw --")
-  assert.equal(Model.ipFooter(view("offline")).copyable, false)
-  assert.equal(Model.ipFooter(view("healthy")).copyable, true)
-})
 
 // ---- networks ------------------------------------------------------------
 

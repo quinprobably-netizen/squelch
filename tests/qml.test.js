@@ -7,8 +7,10 @@ const fs = require("fs")
 const path = require("path")
 
 const ROOT = path.join(__dirname, "..")
-const FILES = ["Panel.qml", "SquelchService.qml"].concat(
-  fs.readdirSync(path.join(ROOT, "components")).filter((f) => f.endsWith(".qml")).map((f) => "components/" + f))
+const qmlIn = (dir) => fs.readdirSync(path.join(ROOT, dir)).filter((f) => f.endsWith(".qml")).map((f) => dir + "/" + f)
+const FILES = ["Panel.qml", "SquelchService.qml"].concat(qmlIn("components"), qmlIn("pages"))
+// The vendored kit draws most of the text (Txt, Caps, GlowText, Kv, ...).
+const KIT = qmlIn("lib/qathode")
 
 function read(f) { return fs.readFileSync(path.join(ROOT, f), "utf8") }
 
@@ -51,15 +53,15 @@ function ownBody(body) {
   return out
 }
 
-test("every Text is plain text", () => {
+test("every Text is plain text, the panel's and the kit's it draws with", () => {
   let count = 0
-  for (const f of FILES) {
+  for (const f of FILES.concat(KIT)) {
     for (const b of textBlocks(read(f))) {
       count++
       assert.match(ownBody(b.body), /textFormat:\s*Text\.PlainText/, f + ":" + b.line + " has a Text without textFormat: Text.PlainText")
     }
   }
-  assert.ok(count > 25, "found the Text elements (" + count + ")")
+  assert.ok(count >= 5, "found the Text elements (" + count + ")")
 })
 
 test("no shell anywhere: no bash or sh, no -c, no bar.run", () => {
@@ -85,47 +87,17 @@ test("durations go through Style.duration, and nothing is eased in or bounced", 
   }
 })
 
-test("durations stay under 300 ms; only the scan spinner and the route's and chain's flow are longer", () => {
+test("durations stay under 300 ms", () => {
   for (const f of FILES) {
-    for (const m of read(f).matchAll(/Style\.duration\((\d+)\)/g)) {
-      const ms = Number(m[1])
-      if (f === "components/NearbyList.qml" && ms === 900) continue
-      if ((f === "components/HeroViz.qml" || f === "components/ResolverChain.qml") && ms === 5000) continue
-      assert.ok(ms <= 300, f + " " + ms)
-    }
+    for (const m of read(f).matchAll(/Style\.duration\((\d+)\)/g)) assert.ok(Number(m[1]) <= 300, f + " " + m[1])
   }
 })
 
-test("the flow of the route and of the chain is the only ambient motion, besides the scan spinner while it scans", () => {
-  const looping = FILES.filter((f) => /Animation\.Infinite/.test(read(f)))
-  assert.deepEqual(looping.sort(), ["components/HeroViz.qml", "components/NearbyList.qml", "components/ResolverChain.qml"])
-  const viz = read("components/HeroViz.qml")
-  assert.match(viz, /readonly property bool flowing: animate && !Style\.reduceMotion/, "still when animations are off")
-  // every animation in the picture runs only while it is flowing
-  for (const m of viz.matchAll(/running:\s*([^\n]+)/g)) assert.match(m[1], /live|visible/, "running: " + m[1])
-  assert.match(viz, /live: viz\.flowing && index < count/)
-  const chain = read("components/ResolverChain.qml")
-  assert.match(chain, /readonly property bool flowing: animate && !Style\.reduceMotion/)
-  for (const m of chain.matchAll(/running:\s*([^\n]+)/g)) assert.match(m[1], /visible/, "running: " + m[1])
-  assert.match(chain, /visible: chain\.flowing && /)
-  assert.match(read("components/NearbyList.qml"), /running:[^\n]*scan\.running[^\n]*!Style\.reduceMotion/)
-  assert.doesNotMatch(read("components/Hero.qml"), /NumberAnimation|PropertyAnimation|Animation\.Infinite/, "the words do not move")
-})
-
-test("watchdog components use theme tokens and the bar font (no literal colours or font families)", () => {
-  const wdFiles = [
-    "components/PatchBay.qml", "components/LampRow.qml", "components/WatchdogView.qml",
-    "components/CallQueue.qml", "components/DeviceTicket.qml", "components/AlertTicket.qml",
-    "components/PinFooter.qml", "components/TicketFrame.qml", "components/TicketButton.qml"
-  ]
-  for (const f of wdFiles) {
-    const src = read(f)
-    assert.doesNotMatch(src, /#[0-9a-fA-F]{3,8}\b/, f + " has no colour of its own")
-    assert.doesNotMatch(src, /Qt\.rgba\(\s*[0-9]/, f + " has no literal colour")
-    assert.doesNotMatch(src, /font\.family:\s*"/, f + " has no font of its own")
-    for (const m of src.matchAll(/font\.family:\s*([^\n]+)/g)) assert.match(m[1], /hub\.fontFamily/, f)
-    for (const m of src.matchAll(/font\.pixelSize:\s*([^\n]+)/g)) assert.match(m[1], /Style\.font\.(caption|bodySmall|body|subtitle|heading)\b/, f + " " + m[1])
-  }
+// Phosphor: the panel itself has no ambient motion. The kit's power-on, the
+// bar strip's sweep and pulse and NO CARRIER's static are the only animation,
+// and each runs only while it is live (lint.test.js checks the timers).
+test("nothing of the panel's own loops", () => {
+  assert.deepEqual(FILES.filter((f) => /Animation\.Infinite/.test(read(f))), [])
 })
 
 test("Model.js has no QML imports and loads in node", () => {
@@ -141,7 +113,7 @@ function usedKeys() {
   const exact = new Set()
   const prefixes = new Set()
   // the model names the words of the route by key
-  for (const m of read("Model.js").matchAll(/"((?:route|hero|fallback|chain|card|wd)\.[A-Za-z0-9.]+)"(\s*\+)?/g)) {
+  for (const m of read("Model.js").matchAll(/"((?:route|hero|fallback|chain|card|wd|glance)\.[A-Za-z0-9.]+)"(\s*\+)?/g)) {
     if (m[2]) prefixes.add(m[1])
     else exact.add(m[1])
   }

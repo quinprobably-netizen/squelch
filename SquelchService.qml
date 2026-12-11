@@ -56,6 +56,14 @@ Item {
     if (!down && !downTimer.running) downTimer.start()
   }
 
+  // NO CARRIER's "Start squelch now": start the watcher at once instead of
+  // waiting out the backoff, and count the backoff from the start again.
+  function retryNow() {
+    restart.stop()
+    attempt = 0
+    start()
+  }
+
   function scheduleRestart() {
     live = false
     silence.stop()

@@ -33,7 +33,6 @@ var MAX_DEVICES = 128          // watchdog.devices
 var MAX_JACKS = 256            // bay.jacks: 128 of the Pi's, plus the offline ones
 var MAX_CALLS = 50             // bay.calls
 var MAX_UNIX = 4102444800      // 2100-01-01: no honest time is later
-var BAY_SIZE = 8               // jacks in a bay
 var GATE_SECS = [300, 1800, 3600]   // the gate lengths the panel offers (5, 30, 60 min)
 var LABEL_MAX = 24             // a device label the panel sends
 var STABLE_UPTIME_MS = 30000   // a watch child must live this long to reset the backoff
@@ -81,6 +80,13 @@ var GLYPH = {
   lock: "\u{f033e}",
   resolver: "\u{f048d}",
   check: "\u{f012c}"
+}
+
+// The glyph for a node of the route or the chain, by the name Model gives it.
+function nodeGlyph(name) {
+  if (name === "wire") return GLYPH.ethernet
+  if (name === "ghost") return GLYPH.plus
+  return GLYPH[name] !== undefined && typeof GLYPH[name] === "string" ? GLYPH[name] : GLYPH.resolver
 }
 
 // ----------------------------------------------------------- sanitising
@@ -868,15 +874,6 @@ function lastOctet(address) {
   return m ? "." + m[1] : ""
 }
 
-// How the Pi-hole's answers divide, in whole percent: { blocklist, cache,
-// forwarded } (they add up to 100 unless there is nothing yet).
-function answeredShares(a) {
-  var total = a.blocklist + a.cache + a.forwarded
-  if (total <= 0) return { blocklist: 0, cache: 0, forwarded: 0 }
-  var b = Math.round(a.blocklist * 100 / total)
-  var c = Math.round(a.cache * 100 / total)
-  return { blocklist: b, cache: c, forwarded: Math.max(0, 100 - b - c) }
-}
 
 function part(text, tone) { return { text: String(text), tone: tone || "" } }
 function word(key, args, tone) { return { key: key, args: args || [], tone: tone || "" } }
@@ -1523,7 +1520,7 @@ function barTip(v) {
   if (v.link.connectivity === "portal" && v.link.kind !== "none") return "portal"
   if (v.link.connectivity === "limited" && v.link.kind !== "none") return "limited"
   var h = heroState(v)
-  if (h.kind === "fallback" || h.kind === "unreachable" || h.kind === "bypassed") return h.kind
+  if (h.kind === "fallback" || h.kind === "unreachable" || h.kind === "bypassed" || h.kind === "paused") return h.kind
   return ""
 }
 
@@ -1541,13 +1538,6 @@ function canShareWifi(v) {
   return true
 }
 
-// The footer: "192.168.1.242 · gw 192.168.1.1", with stable placeholders so
-// it never reflows.
-function ipFooter(v) {
-  var ipText = v.link.ip4 !== "" ? v.link.ip4 : "--"
-  var gw = v.link.gateway !== "" ? v.link.gateway : "--"
-  return { ip: v.link.ip4, gateway: v.link.gateway, text: ipText + " · gw " + gw, copyable: v.link.ip4 !== "" }
-}
 
 // ------------------------------------------------------------- networks
 
@@ -1972,52 +1962,6 @@ function holdOrder(prev, jacks) {
   return out.slice(0, at).concat(online, out.slice(at), last)
 }
 
-// The board as bays of eight, and which of them are in view.
-//   order  the held order (holdOrder): macs
-//   ui     { ticketMac, scroll, ticket? }: ticketMac is the jack whose ticket
-//          is open ("" for none); ticket: true says a ticket is open that
-//          has no jack (the ARP spoof's), which shrinks the board as well
-//   jacks  optional, the jacks: only the rings (a jack with a lamp) need them
-// -> { bays: [[mac...]...] (all of them), shown: [first, count], scroll,
-//      pager: null | { from, to, total, upRing, downRing, canUp, canDown } }
-// Two bays are in view, one while a ticket is open (the ticket's own bay, the
-// scroll it asks for); scroll is clamped to what exists. No pager when every
-// bay is in view. The rings are true while a jack with a lamp lit sits in a
-// bay above (upRing) or below (downRing) the ones in view.
-function bayLayout(order, ui, jacks) {
-  var macs = Array.isArray(order) ? order : []
-  var u = ui || {}
-  var bays = []
-  for (var i = 0; i < macs.length; i += BAY_SIZE) bays.push(macs.slice(i, i + BAY_SIZE))
-  var ticketMac = typeof u.ticketMac === "string" ? u.ticketMac : ""
-  var ticket = ticketMac !== "" || u.ticket === true
-  var count = Math.min(ticket ? 1 : 2, bays.length)
-  var scroll = Math.floor(num(u.scroll, 0))
-  var at = ticketMac !== "" ? macs.indexOf(ticketMac) : -1
-  if (at >= 0) scroll = Math.floor(at / BAY_SIZE)
-  scroll = clamp(scroll, 0, Math.max(0, bays.length - count))
-  var pager = null
-  if (bays.length > count) {
-    var lit = Object.create(null)
-    var js = Array.isArray(jacks) ? jacks : []
-    for (var j = 0; j < js.length; j++) if (js[j] && js[j].lamp !== undefined && js[j].lamp !== "") lit[js[j].mac] = true
-    var up = false
-    var down = false
-    for (var b = 0; b < bays.length; b++) {
-      for (var k = 0; k < bays[b].length; k++) {
-        if (!lit[bays[b][k]]) continue
-        if (b < scroll) up = true
-        else if (b >= scroll + count) down = true
-      }
-    }
-    pager = {
-      from: scroll + 1, to: scroll + count, total: bays.length, upRing: up, downRing: down,
-      canUp: scroll > 0, canDown: scroll < bays.length - count
-    }
-  }
-  return { bays: bays, shown: [scroll, count], scroll: scroll, pager: pager }
-}
-
 // The jack of a mac, or null.
 function jackOf(v, mac) {
   var jacks = v.watchdog.bay.jacks
@@ -2032,17 +1976,6 @@ function callOf(v, id) {
   return null
 }
 
-// The catalog's name for a lamp's kind: wd.lamp.<this> (the kinds have
-// underscores, the keys do not).
-function lampKey(kind) {
-  switch (kind) {
-  case "new_device": return "newDevice"
-  case "arp_spoof": return "arpSpoof"
-  case "rebind": return "rebind"
-  case "lookups": return "lookups"
-  default: return "threat"
-  }
-}
 
 // What the word under a jack says: its kind (blocked, pass, always, fixed, or
 // gate while a gate on a blocked jack is open) and, for a gate, the time left
@@ -2086,7 +2019,9 @@ function lit(text) { return { key: "", args: [], tone: "", text: String(text ===
 // shown as typed, and an argument is never read as a placeholder itself.
 function sayWord(w, t) {
   if (w.key === "") return w.text === undefined ? "" : String(w.text)
-  var args = Array.isArray(w.args) ? w.args : []
+  // A Repeater's modelData hands a nested array over as a list that is not
+  // an Array (Array.isArray is false), so take anything with a length.
+  var args = w.args && typeof w.args === "object" && typeof w.args.length === "number" ? w.args : []
   return String(t(w.key)).replace(/%([1-9])/g, function(whole, n) {
     return n <= args.length ? String(args[n - 1]) : whole
   })
@@ -2362,45 +2297,8 @@ function patchWanted(jack, want, nowS) {
 // A PIN is exactly four digits.
 function validPin(text) { return typeof text === "string" && /^[0-9]{4}$/.test(text) }
 
-// The mac of the jack the keyboard cursor is on: cursor { row, item } on a
-// "bay:I" row of the layout; "" when it is on anything else (or nowhere).
-function bayCursorMac(layout, cursor) {
-  if (!layout || !Array.isArray(layout.bays) || !cursor || typeof cursor.row !== "string" || cursor.row.indexOf("bay:") !== 0) return ""
-  var macs = layout.bays[parseInt(cursor.row.substring(4), 10)]
-  if (!Array.isArray(macs) || macs.length === 0) return ""
-  return macs[clamp(toInt(cursor.item, 0), 0, macs.length - 1)]
-}
 
-// A sentence with strong parts, as words for a Flow to wrap. The catalog's
-// sentence takes the strong part as its argument, wrapped by strong():
-//   sentenceRuns(t("Normal is %1: no cord.").arg(strong("ADS PASS")))
-//     -> Normal | is | ADS (strong) | PASS (strong) | : | no | cord.
-// Each run is a word with its trailing space (the space that opens a text
-// belongs to the word before it).
-var STRONG_ON = "\u0001"
-var STRONG_OFF = "\u0002"
 
-function strong(text) {
-  return STRONG_ON + String(text === undefined || text === null ? "" : text).replace(/[\u0001\u0002]/g, "") + STRONG_OFF
-}
-
-function sentenceRuns(sentence) {
-  var runs = []
-  var on = false
-  var parts = String(sentence === undefined || sentence === null ? "" : sentence).split(/([\u0001\u0002])/)
-  for (var i = 0; i < parts.length; i++) {
-    var part = parts[i]
-    if (part === STRONG_ON) on = true
-    else if (part === STRONG_OFF) on = false
-    else {
-      var lead = /^\s+/.exec(part)
-      if (lead && runs.length) runs[runs.length - 1].text += lead[0]
-      var toks = part.match(/\S+\s*/g) || []
-      for (var k = 0; k < toks.length; k++) runs.push({ text: toks[k], strong: on })
-    }
-  }
-  return runs
-}
 
 // The head of the watchdog view: "qbp ·2 · 8 devices · 2 offline".
 //   -> { qbp ("·2", "" without an IPv4 address), devices, offline }
@@ -2412,97 +2310,98 @@ function boardHead(v) {
   return { qbp: oct !== "" ? "\u00b7" + oct.substring(1) : "", devices: jacks.length, offline: off }
 }
 
-// The focusable rows of the watchdog view; ctx: { view, flip, ticket, pinOpen,
-// layout, order, nowS } (see focusRows).
+// The focusable rows of the watchdog page; ctx: { view, flip, ticket, pinOpen,
+// order, nowS } (see focusRows).
 function watchdogRows(v, ctx) {
   var c = ctx || {}
   var w = v.watchdog
-  var rows = [{ id: "back", items: ["back"] }]
-  var lit = []
-  for (var i = 0; i < w.bay.lamps.length; i++) if (w.bay.lamps[i].count > 0) lit.push(w.bay.lamps[i].kind)
-  if (lit.length) rows.push({ id: "lamps", items: lit })
-
+  var rows = []
   var ticket = c.ticket && (c.ticket.kind === "device" || c.ticket.kind === "alert") ? c.ticket : null
-  var layout = c.layout
-  if (!layout) {
-    var order = Array.isArray(c.order) ? c.order : holdOrder([], w.bay.jacks)
-    layout = bayLayout(order, { ticketMac: ticket && ticket.kind === "device" && ticket.mac ? ticket.mac : "", scroll: 0 }, w.bay.jacks)
-  }
-  for (var b = layout.shown[0]; b < layout.shown[0] + layout.shown[1] && b < layout.bays.length; b++) {
-    rows.push({ id: "bay:" + b, items: layout.bays[b].slice() })
-  }
-  rows.push({ id: "normal", items: ["key"] })
-  if (c.flip) rows.push({ id: "flip", items: ["flip", "cancel"] })
-  if (layout.pager) rows.push({ id: "pager", items: ["up", "down"] })
-  if (w.bay.calls.length) {
-    rows.push({ id: "queue", items: ["dismissall"] })
-    for (var k = 0; k < w.bay.calls.length; k++) rows.push({ id: "call:" + w.bay.calls[k].id, items: ["open"] })
-  }
 
+  // A detail page: the ticket's own stops, nothing of the list under it.
   if (ticket && ticket.kind === "device") {
     var jack = jackOf(v, String(ticket.mac || ""))
     if (jack) {
       var free = jack.patch !== "always" && jack.patch !== "fixed"
       rows.push({ id: "label", items: ["edit"] })
       if (free) rows.push({ id: "patch", items: ["blocked", "pass"] })
-      // a gate opens only on a jack that is blocked and on the network: the Pi
+      // a timer runs only on a jack that is blocked and on the network: the Pi
       // refuses one for an offline device (not-found)
       if (free && jack.patch === "blocked" && !jack.offline) {
         var open = jack.gateUntil !== null && (c.nowS === undefined || gateLeft(jack, c.nowS) > 0)
         rows.push({ id: "gate", items: open ? ["shut"] : GATE_SECS.map(String) })
       }
-      rows.push({ id: "tactions", items: deviceActions(jack) })
-    } else rows.push({ id: "tactions", items: deviceActions(null) })
-  } else if (ticket) {
-    var call = callOf(v, ticket.alertId)
-    var tacts = alertActions(v, call)
+    }
+    var acts = deviceActions(jack).filter(function(a) { return a !== "close" })
+    if (acts.length) rows.push({ id: "tactions", items: acts })
+    return rows
+  }
+  if (ticket) {
+    var tacts = alertActions(v, callOf(v, ticket.alertId))
     if (tacts.length) rows.push({ id: "tactions", items: tacts })
+    return rows
   }
 
+  // The list: the alerts waiting (newest first), every device in the held
+  // order, the default for devices, the Pi's screen lock.
+  if (w.bay.calls.length) {
+    rows.push({ id: "queue", items: ["dismissall"] })
+    for (var k = 0; k < w.bay.calls.length; k++) rows.push({ id: "call:" + w.bay.calls[k].id, items: ["open"] })
+  }
+  var order = Array.isArray(c.order) && c.order.length ? c.order : holdOrder([], w.bay.jacks)
+  for (var i = 0; i < order.length; i++) if (jackOf(v, order[i])) rows.push({ id: "dev:" + order[i], items: ["open"] })
+  rows.push({ id: "normal", items: ["key"] })
+  if (c.flip) rows.push({ id: "flip", items: ["flip", "cancel"] })
   rows.push({ id: "pin", items: c.pinOpen ? ["set", "cancel"] : (w.pinSet ? ["change", "clear"] : ["set"]) })
   return rows
 }
 
-// ----------------------------------------------------------- the views
+// ----------------------------------------------------------- the pages
 
-// Which view is up: the main one, or a drill-down the main one pushed (DNS,
-// Wi-Fi) from a node of the route. returnCursor is where the cursor was on
-// the main view, put back when the drill-down is left.
-function navInit() { return { view: "main", returnCursor: null } }
-
-// Open a drill-down (dns, wifi or watchdog). effects says what entering it
-// does: the Wi-Fi view runs `squelch wifi scan --if-stale 60` (never on opening
-// the panel itself); the others run nothing.
-function navOpen(nav, name, cursor) {
-  if ((name !== "dns" && name !== "wifi" && name !== "watchdog") || nav.view === name) return { nav: nav, effects: [] }
-  var ret = nav.view === "main" ? (cursor || null) : nav.returnCursor
-  return {
-    nav: { view: name, returnCursor: ret },
-    effects: name === "wifi" ? [{ run: "scan", ifStaleS: SCAN_IF_STALE_S }] : []
-  }
+// The pages, in tab order: the route (the switchboard), Wi-Fi, DNS, and the
+// watchdog when the Pi-hole has one.
+function pageList(v) {
+  var out = ["route", "wifi", "dns"]
+  if (!v.backendDown && watchdogPresent(v)) out.push("watchdog")
+  return out
 }
 
-// Back to the main view; cursor is the stop to put the cursor on (null when
-// already there).
-function navBack(nav) {
-  if (nav.view === "main") return { nav: nav, cursor: null, left: false }
-  return { nav: navInit(), cursor: nav.returnCursor, left: true }
+// The page an opening starts on: the route, or the Wi-Fi list when there is
+// no link (nothing to route; the job is to join a network).
+function firstPage(v) {
+  return !v.backendDown && v.link.kind === "none" ? "wifi" : "route"
 }
 
-// What Esc does, one level at a time: an armed Forget, the DNS confirm, the
-// passphrase row, the watchdog's PIN field, its NORMAL confirm, a device or
-// alert ticket, a drill-down (back), then the panel (close). ctx: { armed,
-// confirm, password, pin (or pinOpen), flip, ticket, view }, each truthy while
-// that is up.
+// A page's name from what IPC and the tests may say: the old views' names
+// too ("main" is the route). "" for none.
+function pageName(name) {
+  if (name === "main" || name === "route") return "route"
+  return name === "wifi" || name === "dns" || name === "watchdog" ? name : ""
+}
+
+// What going from one page to another does: entering the Wi-Fi page from
+// another page runs `squelch wifi scan --if-stale 60`. Opening the panel
+// (from "") never scans, on any page.
+function pageEffects(from, to) {
+  if (to !== "wifi" || from === "" || from === to) return []
+  return [{ run: "scan", ifStaleS: SCAN_IF_STALE_S }]
+}
+
+// What Esc does, one level at a time: an armed Forget, an armed question
+// (Dismiss all, Forget device, Clear PIN), the DNS confirm, the passphrase
+// row, the watchdog's PIN field, its default confirm, a detail page, then the
+// panel. ctx: { armed, asked, confirm, password, pin (or pinOpen), flip,
+// ticket }, each truthy while that is up. Pages are the top level: Esc there
+// closes.
 function escapeStep(ctx) {
   var c = ctx || {}
   if (c.armed) return "disarm"
+  if (c.asked) return "unask"
   if (c.confirm) return "confirm"
   if (c.password) return "password"
   if (c.pin || c.pinOpen) return "pin"
   if (c.flip) return "flip"
   if (c.ticket) return "ticket"
-  if (c.view && c.view !== "main") return "back"
   return "close"
 }
 
@@ -2521,45 +2420,52 @@ function cursorOnArmed(armedUuid, cursorActive, cursor, nets, linkUuid) {
   return !!armedUuid && cursorActive && cursorUuid(cursor, nets, linkUuid) === armedUuid
 }
 
+// The stops that ask before they act: a first press arms them, a second one
+// (on the same stop, within the arm time) acts. "" for the rest.
+//   queue/dismissall  clears every alert, on the Pi's screen too
+//   tactions/forget   drops a device from this PC's list
+//   pin/clear         takes the Pi's screen lock off
+function armKey(row, item, mac) {
+  if (row === "queue" && item === "dismissall") return "dismissall"
+  if (row === "tactions" && item === "forget") return "forget:" + String(mac || "")
+  if (row === "pin" && item === "clear") return "clearpin"
+  return ""
+}
+
 // ------------------------------------------------------------ keyboard
 
-// The focusable rows in order, top to bottom, each with the items that
-// left/right walk, for the view that is up. ctx: { view, confirm } (the
-// watchdog view's ctx is below).
-//   main     header: portal?, qr?, speed?, radio
-//            hero: the one corrective action, when the state has one
-//            route: the nodes that open a view, left to right (ap -> Wi-Fi,
-//            ph -> DNS)
-//            pause: the Pause tile
-//            ip: the footer
-//   dns      back, choice:pihole, choice:auto (the resolver choices),
-//            confirm? (replace, cancel), bypass? (fix), leak:N (pin) one per
+// The focusable rows in order, top to bottom, each with its items in reading
+// order, for the page that is up. ↑↓ walk every item in that order
+// (stepFocus); ←→ change the page. ctx: { view, confirm } (the watchdog
+// page's ctx is below).
+//   route    route: the nodes that open a page, left to right (ap -> Wi-Fi,
+//            ph -> the watchdog or DNS, up -> DNS); hero: the one corrective
+//            action, when the state has one; portal: sign in, when the link
+//            is behind a portal; pause; ip: the address (Enter copies it)
+//   wifi     radio; card (disconnect, qr, speed: what the link in use
+//            offers); scan; net:N one per nearby network
+//   dns      choice:pihole, choice:auto (the resolver choices), confirm?
+//            (replace, cancel), bypass? (fix), leak:N (pin) one per
 //            profile, pinall? (two or more), admin?
-//   wifi     back, card? (disconnect), scan, net:N one per nearby network
-//   watchdog back; lamps? (the kinds of the lit lamps); bay:I for each bay in
-//            view (items: its macs; I counts from 0 over all the bays);
-//            normal (key); flip? (flip, cancel: the NORMAL confirm); pager?
-//            (up, down); queue? and call:ID, newest first (when there are
-//            calls); the open ticket's rows: for a device label (edit),
-//            patch? (blocked, pass: not for always or fixed), gate? (300,
-//            1800, 3600, or shut while open: only a blocked jack on the
-//            network), tactions (know or forget, close); for an alert
-//            tactions (dismiss, know for a new device whose jack is not
-//            known, open when its jack, or the ARP spoof's second card's, is
-//            on the board: the mockup's alert ticket has no Close, Esc and
-//            the call's own row close it); last
-//            pin (set, cancel while it is open; else change, clear when a PIN
-//            is set; else set).
-//            ctx: { view: "watchdog", flip, ticket: { kind: "device" | "alert",
-//            mac, alertId } | null, pinOpen, layout (bayLayout's), order (the
-//            held order, when there is no layout), nowS (a gate that has run
-//            out reads as shut) }
+//   watchdog the list: queue? (dismissall) and call:ID, newest first (when
+//            there are alerts); dev:MAC one per device in the held order;
+//            normal (key); flip? (flip, cancel: the default's confirm); pin
+//            (set, cancel while it is open; else change, clear when a PIN
+//            is set; else set). A detail page has only its own stops: for a
+//            device label (edit), patch? (blocked, pass: not for always or
+//            fixed), gate? (300, 1800, 3600, or shut while open: only a
+//            blocked device on the network), tactions? (know or forget);
+//            for an alert tactions (dismiss, know for a new device not yet
+//            known, open when it has a device to open).
+//            ctx: { view: "watchdog", flip, ticket: { kind: "device" |
+//            "alert", mac, alertId } | null, pinOpen, order (the held
+//            order), nowS (a timer that has run out reads as shut) }
 function focusRows(v, ctx, pending, nets) {
   var c = ctx || {}
+  var page = pageName(c.view) || "route"
   var rows = []
-  if (c.view === "watchdog") return watchdogRows(v, c)
-  if (c.view === "dns") {
-    rows.push({ id: "back", items: ["back"] })
+  if (page === "watchdog") return watchdogRows(v, c)
+  if (page === "dns") {
     rows.push({ id: "choice:pihole", items: ["pick"] })
     rows.push({ id: "choice:auto", items: ["pick"] })
     if (c.confirm) rows.push({ id: "confirm", items: ["replace", "cancel"] })
@@ -2572,23 +2478,22 @@ function focusRows(v, ctx, pending, nets) {
     if (v.pihole.configured && v.pihole.adminUrl !== "") rows.push({ id: "admin", items: ["admin"] })
     return rows
   }
-  if (c.view === "wifi") {
-    rows.push({ id: "back", items: ["back"] })
-    if (connectionCard(v).canDisconnect) rows.push({ id: "card", items: ["disconnect"] })
+  if (page === "wifi") {
+    rows.push({ id: "radio", items: ["radio"] })
+    var card = []
+    if (connectionCard(v).canDisconnect) card.push("disconnect")
+    if (canShareWifi(v)) card.push("qr")
+    if (v.link.device !== "" && v.link.kind !== "none") card.push("speed")
+    if (card.length) rows.push({ id: "card", items: card })
     rows.push({ id: "scan", items: ["scan"] })
     var list = nets || orderNetworks(v.networks)
     for (var n = 0; n < list.length; n++) rows.push({ id: "net:" + n, items: ["row"] })
     return rows
   }
-  var items = []
-  if (v.link.kind !== "none" && v.link.connectivity === "portal") items.push("portal")
-  if (canShareWifi(v)) items.push("qr")
-  if (v.link.device !== "" && v.link.kind !== "none") items.push("speed")
-  items.push("radio")
-  rows.push({ id: "header", items: items })
-  if (heroState(v).action !== "") rows.push({ id: "hero", items: ["action"] })
   var stops = routeStops(v)
   if (stops.length) rows.push({ id: "route", items: stops })
+  if (heroState(v).action !== "") rows.push({ id: "hero", items: ["action"] })
+  if (v.link.kind !== "none" && v.link.connectivity === "portal") rows.push({ id: "portal", items: ["portal"] })
   rows.push({ id: "pause", items: ["pause"] })
   rows.push({ id: "ip", items: ["ip"] })
   return rows
@@ -2599,53 +2504,184 @@ function rowIndex(rows, id) {
   return -1
 }
 
-// Where the cursor starts: on the route of the main view (the first node
-// only opens the Wi-Fi view), the way back on the DNS and watchdog views (never
-// on a resolver choice or a cord: a stray Enter or Space as the view opens
-// must not change anything) and the scan button on the Wi-Fi view (never on a network, the card's
-// Disconnect or anything else that changes the connection).
-function initialCursor(rows, view) {
-  var order = view === "dns" || view === "watchdog" ? ["back"] : (view === "wifi" ? ["scan", "back"] : ["route", "pause", "header"])
+// Where the cursor lands when the first ↑↓ shows it: the route's first node;
+// Scan on the Wi-Fi page (never the radio, the card's Disconnect or a
+// network: anything that changes the connection); the first resolver choice
+// on the DNS page (Enter there asks first when it would leave the Pi-hole);
+// on the watchdog page the first alert or device (never Dismiss all), and on
+// a device's page its label.
+function initialCursor(rows, page) {
+  var p = pageName(page)
+  var order = p === "wifi" ? ["scan"] : (p === "dns" ? ["choice:pihole"] : (p === "watchdog" ? ["label"] : ["route", "hero", "pause"]))
   for (var i = 0; i < order.length; i++) {
     var at = rowIndex(rows, order[i])
     if (at >= 0) return { row: rows[at].id, item: 0 }
   }
-  return { row: rows[0].id, item: 0 }
+  if (p === "watchdog") {
+    for (var j = 0; j < rows.length; j++) {
+      if (rows[j].id.indexOf("call:") === 0 || rows[j].id.indexOf("dev:") === 0 || rows[j].id === "normal") return { row: rows[j].id, item: 0 }
+    }
+  }
+  return rows.length ? { row: rows[0].id, item: 0 } : { row: "", item: 0 }
 }
 
-// One key. cursor { row, item }; memory { rowId: itemIndex } remembers where
-// each row's cursor last was, so down-and-up comes back to the same tile.
-// Up/down stop at the ends; left/right stop at a row's ends.
-function moveFocus(rows, cursor, dx, dy, memory) {
-  var mem = {}
-  var mk = Object.keys(memory || {})
-  for (var m = 0; m < mk.length; m++) mem[mk[m]] = memory[mk[m]]
-  var at = rowIndex(rows, cursor.row)
-  if (at < 0) return { cursor: initialCursor(rows, null), memory: mem }
-  var row = rows[at]
-  var item = clamp(cursor.item, 0, row.items.length - 1)
-  mem[row.id] = item
-  if (dy !== 0) {
-    var to = clamp(at + (dy > 0 ? 1 : -1), 0, rows.length - 1)
-    var target = rows[to]
-    var remembered = mem[target.id] === undefined ? 0 : mem[target.id]
-    return { cursor: { row: target.id, item: clamp(remembered, 0, target.items.length - 1) }, memory: mem }
+// One ↑ (dy -1) or ↓ (dy 1): the next item in reading order (along a row,
+// then down to the next row's first item). Stops at the ends; a cursor whose
+// row went away starts over at the first item.
+function stepFocus(rows, cursor, dy) {
+  var flat = []
+  for (var i = 0; i < rows.length; i++) for (var j = 0; j < rows[i].items.length; j++) flat.push({ row: rows[i].id, item: j })
+  if (flat.length === 0) return { row: "", item: 0 }
+  var at = -1
+  for (var k = 0; k < flat.length; k++) if (flat[k].row === cursor.row && flat[k].item === cursor.item) { at = k; break }
+  if (at < 0) {
+    var r = rowIndex(rows, cursor.row)
+    if (r < 0) return flat[0]
+    for (var m = 0; m < flat.length; m++) if (flat[m].row === cursor.row) { at = m + clamp(toInt(cursor.item, 0), 0, rows[r].items.length - 1); break }
   }
-  if (dx !== 0) {
-    item = clamp(item + (dx > 0 ? 1 : -1), 0, row.items.length - 1)
-    mem[row.id] = item
-  }
-  return { cursor: { row: row.id, item: item }, memory: mem }
+  return flat[clamp(at + (dy > 0 ? 1 : -1), 0, flat.length - 1)]
 }
 
 // A cursor that still points somewhere after the rows changed under it.
 function settleCursor(rows, cursor, lastIndex) {
+  if (rows.length === 0) return { row: "", item: 0 }
   if (rowIndex(rows, cursor.row) >= 0) {
     var r = rows[rowIndex(rows, cursor.row)]
     return { row: r.id, item: clamp(cursor.item, 0, r.items.length - 1) }
   }
   var fallback = rows[clamp(lastIndex, 0, rows.length - 1)]
   return { row: fallback.id, item: 0 }
+}
+
+// Where the cursor goes when the DNS confirm opens from the keyboard: its
+// Cancel (one ↑ and Enter goes ahead). null when there is no confirm row.
+function confirmCursor(rows) {
+  return rowIndex(rows, "confirm") >= 0 ? { row: "confirm", item: 1 } : null
+}
+
+// ------------------------------------------------------------ the glance
+
+// The block headline: the line DNS is patched to. Through the Pi-hole it is
+// "PI" and the Pi-hole's last octet ("PI .153"); a pause says PAUSE; DNS
+// that is not going through a Pi-hole that is set up says NOT PI; Automatic
+// without one says AUTO; a custom resolver is named when it fits; NONE
+// without DNS servers; NO NET without a link; "..." while the first probe
+// is out. alarm (the fault colour) when the state is urgent. Only letters
+// the block font has: 0-9 A C E I K N O P R S T U / . and space.
+function headline(v, nowS) {
+  var h = heroState(v, nowS)
+  var alarm = h.tone === "urgent"
+  var pi = "PI"
+  var oct = lastOctet(v.pihole.address)
+  if (oct !== "") pi = "PI " + oct
+  switch (h.kind) {
+  case "nobackend": return { text: "...", alarm: true }
+  case "offline": return { text: "NO NET", alarm: false }
+  case "checking": return { text: "...", alarm: false }
+  case "none": return { text: "NONE", alarm: true }
+  case "paused": return { text: "PAUSE", alarm: false }
+  case "fallback": return { text: "NOT PI", alarm: false }
+  }
+  if (v.dns.mode === "pihole") return { text: pi, alarm: alarm }
+  if (h.kind === "custom") {
+    var cur = currentServer(v)
+    var a = cur ? cur.addr : ""
+    return { text: /^[0-9.]{1,8}$/.test(a) ? a : "NOT PI", alarm: alarm }
+  }
+  return { text: v.pihole.configured ? "NOT PI" : "AUTO", alarm: alarm }
+}
+
+// The attention rows: what needs a look, as { level, word, page }. level is
+// fault (something is wrong now), warn (needs a look soon) or note (worth
+// knowing, needs nothing: it never colours the bar); word is a catalog key
+// and its arguments; page is where it is dealt with. Not sorted: the Glance
+// sorts and keeps three.
+function glanceAlerts(v, nowS, pending) {
+  var out = []
+  if (v.backendDown) return out
+  var h = heroState(v, nowS)
+  var p = v.pihole
+  var l = v.link
+  function add(level, key, args, page) { out.push({ level: level, word: word(key, args || []), page: page }) }
+
+  if (l.kind === "none") {
+    if (!v.radio.wifiEnabled) add("note", "glance.wifiOff", [], "wifi")
+    else add("note", "glance.offline", [], "wifi")
+    return out
+  }
+  if (l.connectivity === "portal") add("fault", "glance.portal", [], "route")
+  else if (l.connectivity === "limited") add("fault", "glance.limited", [], "route")
+  else if (l.connectivity === "none") add("fault", "glance.noInternet", [], "route")
+
+  var where = shortAddr(p.address)
+  switch (h.kind) {
+  case "unreachable":
+    if (h.failoverIn !== null) {
+      if (h.failoverIn > 0) add("fault", "glance.failoverIn", [where, formatCountdown(h.failoverIn)], "dns")
+      else add("fault", "glance.failingOver", [where], "dns")
+    } else add("fault", "glance.unreachable", [where], "dns")
+    break
+  case "bypassed":
+    var g = leakGroups(v, pending)
+    add("fault", "glance.bypassed", [g.bypass && g.bypass.where !== "" ? g.bypass.where : (l.ssid || l.connection || "")], "dns")
+    break
+  case "none": add("fault", "glance.none", [], "dns"); break
+  case "paused": add("warn", "glance.paused", [formatCountdown(h.pauseS)], "route"); break
+  case "degraded": add("warn", "glance.degraded", [p.healthReason !== "" ? p.healthReason : "SERVFAIL"], "dns"); break
+  case "fallback":
+    add("warn", "glance.fallback." + v.dns.failover.fallback, [], "dns")
+    break
+  }
+  if (h.setup) add("note", "glance.setup", [], "route")
+  if (h.action === "signin") add("warn", "glance.signIn", [], "route")
+  if (h.kind === "pihole" && h.blocking === "notBlocking") add("warn", "glance.notBlocking", [], "dns")
+  if (p.tlsMismatch) add("warn", "glance.tls", [], "dns")
+  var prof = leakGroups(v, pending).profiles
+  if (prof && h.kind !== "bypassed") add("warn", "glance.leaks", [prof.count], "dns")
+  if (l.gatewayOk === false) add("warn", "glance.gatewayDown", [], "route")
+  else if (l.gatewayMs !== null && l.gatewayMs > GW_SLOW_MS) add("note", "glance.gatewaySlow", [formatLatency(l.gatewayMs)], "route")
+
+  if (watchdogPresent(v)) {
+    var calls = v.watchdog.bay.calls
+    if (calls.length) {
+      var high = false
+      for (var i = 0; i < calls.length; i++) if (calls[i].tone === "high") high = true
+      add(high ? "fault" : "warn", "glance.calls", [calls.length], "watchdog")
+    }
+  }
+  return out
+}
+
+// The bar's strip: { value, state, working, alarm } for the kit's BarStrip.
+// value is the Wi-Fi signal (0..1), 1 on a wire, 0 with no link; state the
+// worst warn or fault of the glance (notes never colour it); working while
+// something waits on the backend; alarm (the label in the fault colour) for
+// what the bar icon always coloured: a portal, a limited link, a Pi-hole
+// that does not answer, a bypass. No backend: a dark fault strip.
+// The glance's caption beside the headline: the network in use (its SSID, or
+// the wired device), cut to fit beside the signal strip. "" offline.
+function glanceCaption(v) {
+  var l = v.link
+  if (v.backendDown || l.kind === "none") return ""
+  var name = l.kind === "wifi" ? (l.ssid || l.connection) : (l.device || l.connection)
+  name = clean(name, 64)
+  return name.length > 18 ? name.substring(0, 17) + "…" : name
+}
+
+function barStrip(v, pending, nowS) {
+  if (v.backendDown) return { value: 0, state: "fault", working: false, alarm: true }
+  var l = v.link
+  var value = l.kind === "wifi" ? clamp(num(l.signal, 0) / 100, 0, 1) : (l.kind === "ethernet" ? 1 : 0)
+  var list = glanceAlerts(v, nowS, pending)
+  var state = ""
+  for (var i = 0; i < list.length; i++) {
+    if (list[i].level === "fault") state = "fault"
+    else if (list[i].level === "warn" && state === "") state = "warn"
+  }
+  var p = pending || {}
+  var working = p.dns !== undefined && (p.dns !== "" || p.pause !== "" || p.radio !== "" || p.connectId !== "" ||
+    p.disconnecting === true || p.pinUuid !== "" || num(p.scanUntilMs, 0) > 0)
+  return { value: value, state: state, working: working === true, alarm: barActive(v) }
 }
 
 // ------------------------------------------------------- key auto-repeat
@@ -2666,8 +2702,8 @@ if (typeof module !== "undefined") {
     LATENCY_BAD_MS: LATENCY_BAD_MS, PENDING_TTL_MS: PENDING_TTL_MS, SCAN_SPIN_MS: SCAN_SPIN_MS, GLYPH: GLYPH,
     clean: clean, safeUrl: safeUrl, emptyState: emptyState, normalizeState: normalizeState,
     normalizeWatchdog: normalizeWatchdog, watchdogPresent: watchdogPresent, holdOrder: holdOrder,
-    bayLayout: bayLayout, gateLeft: gateLeft, formatGate: formatGate, jackOf: jackOf, callOf: callOf,
-    lampKey: lampKey, jackWord: jackWord, jackReadout: jackReadout, bayCursorMac: bayCursorMac, strong: strong, sentenceRuns: sentenceRuns, boardHead: boardHead,
+    gateLeft: gateLeft, formatGate: formatGate, jackOf: jackOf, callOf: callOf,
+    jackWord: jackWord, jackReadout: jackReadout, boardHead: boardHead,
     lit: lit, alertOf: alertOf, callTitle: callTitle, callBrief: callBrief, callJackName: callJackName, callWho: callWho,
     callMeta: callMeta, callWhy: callWhy, callSubject: callSubject, alertOpenTarget: alertOpenTarget, alertActions: alertActions,
     deviceActions: deviceActions, newDeviceCalls: newDeviceCalls, quietLine: quietLine, ticketWord: ticketWord,
@@ -2682,21 +2718,20 @@ if (typeof module !== "undefined") {
     currentServer: currentServer, heroState: heroState, blockingWord: blockingWord,
     failoverIn: failoverIn, extraResolver: extraResolver, needsClock: needsClock,
     ageParts: ageParts, failoverInfo: failoverInfo,
-    navInit: navInit, navOpen: navOpen, navBack: navBack, escapeStep: escapeStep,
-    queryDensity: queryDensity, blockedShare: blockedShare, lastOctet: lastOctet, answeredShares: answeredShares,
-    routeModel: routeModel, routeStops: routeStops, routeTarget: routeTarget, chainModel: chainModel,
+    pageList: pageList, firstPage: firstPage, pageName: pageName, pageEffects: pageEffects, escapeStep: escapeStep,
+    armKey: armKey, headline: headline, glanceAlerts: glanceAlerts, barStrip: barStrip, confirmCursor: confirmCursor, glanceCaption: glanceCaption, nodeGlyph: nodeGlyph,
+    queryDensity: queryDensity, blockedShare: blockedShare, lastOctet: lastOctet, routeModel: routeModel, routeStops: routeStops, routeTarget: routeTarget, chainModel: chainModel,
     piholeLook: piholeLook, leakCount: leakCount, leakGroups: leakGroups, dnsTiles: dnsTiles, dnsChoices: dnsChoices, tapPlan: tapPlan,
     customServers: customServers, tapDns: tapDns, confirmServers: confirmServers, pauseChip: pauseChip,
     wifiGlyph: wifiGlyph, isRestricted: isRestricted, linkGlyph: linkGlyph, headerInfo: headerInfo,
-    barTip: barTip, barActive: barActive, canShareWifi: canShareWifi, ipFooter: ipFooter,
-    orderNetworks: orderNetworks, showLock: showLock, channelOf: channelOf, bandOfMhz: bandOfMhz, bandChip: bandChip,
+    barTip: barTip, barActive: barActive, canShareWifi: canShareWifi, orderNetworks: orderNetworks, showLock: showLock, channelOf: channelOf, bandOfMhz: bandOfMhz, bandChip: bandChip,
     signalBars: signalBars, connectionCard: connectionCard, connectPlan: connectPlan, rowCaption: rowCaption,
     argvDns: argvDns, argvPin: argvPin, argvPause: argvPause, argvResume: argvResume,
     argvConnect: argvConnect, argvDown: argvDown, argvForget: argvForget, argvScan: argvScan,
     argvRadio: argvRadio, argvPortal: argvPortal, argvTerminal: argvTerminal, argvOpenUrl: argvOpenUrl,
     argvCopy: argvCopy, argvWatchdog: argvWatchdog, parseResult: parseResult, failure: failure, verifyNote: verifyNote,
     cursorUuid: cursorUuid, cursorOnArmed: cursorOnArmed,
-    focusRows: focusRows, rowIndex: rowIndex, initialCursor: initialCursor, moveFocus: moveFocus,
+    focusRows: focusRows, rowIndex: rowIndex, initialCursor: initialCursor, stepFocus: stepFocus,
     settleCursor: settleCursor, freshGate: freshGate
   }
 }

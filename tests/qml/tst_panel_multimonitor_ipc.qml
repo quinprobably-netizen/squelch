@@ -66,7 +66,7 @@ Item {
 
       mon1.ipc.view("watchdog")
       compare(mon2.page, "watchdog")
-      compare(mon1.page, "main")
+      compare(mon1.page, "route", "main is the route page's old name")
 
       mon1.ipc.toggle()
       verify(!mon1.opened && !mon2.opened, "toggle closes the already-open monitor 2")

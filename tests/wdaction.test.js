@@ -61,7 +61,6 @@ function sandbox(extra) {
     wdCurrent: "",
     wdNote: "",
     wdOrder: [],
-    wdScroll: 3,
     wdTicket: null,
     wdFlip: false,
     wdPinOpen: false,
@@ -75,7 +74,7 @@ function sandbox(extra) {
     runCli: (argv, opts, cb) => { log.runs.push({ argv: argv, secret: opts.secret, opts: opts, cb: cb }); return true },
     setWdNote: (t) => { ctx.wdNote = t },
     wdLabelFailed: (mac) => log.failed.push(mac),
-    wdCommitRequested: () => log.commits.push({ ticket: ctx.wdTicket, scroll: ctx.wdScroll, order: ctx.wdOrder.slice() }),
+    wdCommitRequested: () => log.commits.push({ ticket: ctx.wdTicket, order: ctx.wdOrder.slice() }),
     wdSetTicket: (t) => { ctx.wdTicket = t },
     wdReturnFocus: () => {}
   }
@@ -236,9 +235,7 @@ test("leaving the tab or closing the panel sends what the label field holds firs
   ctx.wdReset()
   assert.equal(log.commits.length, 1, "exactly one commit request")
   assert.deepEqual(JSON.parse(JSON.stringify(log.commits[0].ticket)), { kind: "device", mac: M1 }, "asked while the ticket (and its field) is still up")
-  assert.equal(log.commits[0].scroll, 3)
   assert.equal(ctx.wdTicket, null)
-  assert.equal(ctx.wdScroll, 0)
   assert.equal(ctx.wdFlip, false)
   assert.equal(ctx.wdNote, "")
   assert.deepEqual(ctx.wdOrder.slice(), [M2, M1], "the held order is not the visit's")

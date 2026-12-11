@@ -246,11 +246,12 @@ test("the panel wires it: the tap opens the confirm, only the confirm's yes runs
   const yes = panel.slice(panel.indexOf("function confirmReplace()"), panel.indexOf("function confirmCancel()"))
   assert.match(yes, /runDns\(verb, force\)/)
   assert.match(yes, /force = confirm\.kind !== "leave"/, "leaving is not a --force")
-  const choices = require("fs").readFileSync(require("path").join(__dirname, "..", "components", "ResolverChoices.qml"), "utf8")
+  const choices = require("fs").readFileSync(require("path").join(__dirname, "..", "pages", "DnsPage.qml"), "utf8")
   assert.match(choices, /dns\.leaveQ/)
   assert.match(choices, /dns\.leaveYes/)
-  assert.match(choices, /hub\.tapTile\(row\.name\)/, "a row only ever goes through tapTile")
-  assert.doesNotMatch(choices, /runDns|confirmReplace\(\)\s*\n\s*pick\.hub\.tapTile/, "no row runs a DNS change itself")
+  assert.match(choices, /row: "choice:" \+ c\.id/, "a choice is a cursor stop: a click goes through clickStop, as Enter does")
+  assert.match(panel, /else if \(id\.indexOf\("choice:"\) === 0\) tapTile\(id\.substring\(7\), true\)/, "and a stop on a choice only ever goes through tapTile")
+  assert.doesNotMatch(choices, /runDns|confirmReplace|tapTile/, "no row runs a DNS change itself")
 })
 
 test("a pending request lights the tile it asked for at once, and the other goes out", () => {

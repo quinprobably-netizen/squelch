@@ -1,13 +1,14 @@
-// Instantiates the real Panel.qml and standalone HeroViz.qml against the
-// stubbed shell imports: verifies MainView visual order, HeroViz isolation and
-// Style.reduceMotion gating, route pointer vs keyboard cursor navigation,
-// ShellIpc view switching, watchdog gating, and TLS mismatch hero surfacing.
+// Instantiates the real Panel.qml against the stubbed shell imports and
+// checks the Phosphor panel's frame: the glance (block headline, attention
+// rows that open their page), the 380 px card, pages by ←→, digits, the
+// route's jacks and IPC, the keyboard cursor that starts hidden, Esc, NO
+// CARRIER and its one fix, the TLS mismatch on the route page, and that the
+// content is built only on the first open and only the page that is up exists.
 import QtQuick
 import QtTest
 import Harness
 import qs.Commons
 import "../.." as Squelch
-import "../../components" as Components
 
 Item {
   id: stage
@@ -15,23 +16,8 @@ Item {
   height: 920
 
   Squelch.Panel { id: hub }
-
-  // Standalone HeroViz: proves it takes only `view` and `tr`, never `hub`.
-  Components.HeroViz {
-    id: standaloneViz
-    width: 488
-    view: hub.view
-    nowS: hub.nowMs / 1000
-    animate: true
-    accent: hub.accent
-    fg: hub.fg
-    dim: hub.dim
-    urgent: hub.urgent
-    warning: hub.warning
-    fontFamily: hub.fontFamily
-    fontSize: hub.typeSmall
-    tr: function(key) { return hub.strings.t(key) }
-  }
+  // Never opened: the panel's content must not exist.
+  Squelch.Panel { id: idle }
 
   TestCase {
     name: "panelNavigation"
@@ -50,14 +36,25 @@ Item {
       return list
     }
 
+    // The hub's own card (Harness.card is whichever panel was made last).
+    function card() {
+      var list = walk(hub, function(n) { return typeof n.shown === "number" })
+      return list.length > 0 ? list[0] : null
+    }
+
+    function byName(name) {
+      var list = walk(hub, function(n) { return n.objectName === name })
+      return list.length > 0 ? list[0] : null
+    }
+
     function allVisibleTexts(rootItem) {
       return walk(rootItem, function(n) {
         return n.visible && typeof n.text === "string" && n.text !== "" && n.textFormat !== undefined
       }).map(function(n) { return n.text })
     }
 
-    function findKeyCatcher() {
-      var list = walk(hub, function(n) { return typeof n.blocked === "boolean" && typeof n.textKey === "function" })
+    function findKeyCatcher(panel) {
+      var list = walk(panel, function(n) { return typeof n.blocked === "boolean" && typeof n.textKey === "function" })
       return list.length > 0 ? list[0] : null
     }
 
@@ -67,13 +64,6 @@ Item {
         if (list[i] && list[i].target === "qqq.squelch" && typeof list[i].view === "function") return list[i]
       }
       return null
-    }
-
-    function findMainColumn() {
-      var list = walk(hub, function(n) {
-        return n.children && n.children.length === 5 && n.spacing === 0 && n.hub === hub
-      })
-      return list.length > 0 ? list[0] : null
     }
 
     function initTestCase() {
@@ -89,117 +79,139 @@ Item {
       tryVerify(function() { return hub.cardOpaque })
     }
 
-    function test_main_view_layout_and_standalone_heroviz() {
-      compare(hub.page, "main")
-      verify(!hub.cursorActive, "cursor starts hidden on open")
-
-      // Real visual order inside MainView: Header, Hero, PauseTile, Hairline, IpFooter.
-      var mainCol = findMainColumn()
-      verify(mainCol !== null, "MainView column exists")
-      compare(mainCol.children.length, 5)
-      for (var i = 1; i < mainCol.children.length; i++) {
-        verify(mainCol.children[i].y >= mainCol.children[i - 1].y,
-               "MainView child " + i + " sits at or below child " + (i - 1))
-      }
-
-      // Standalone HeroViz properties and Style.reduceMotion gating.
-      verify(standaloneViz.implicitHeight > 0, "HeroViz computes positive implicitHeight")
-      verify(typeof standaloneViz.overlap === "number")
-      verify(standaloneViz.legendColor !== undefined)
-      compare(standaloneViz.flowing, false, "reduceMotion=true halts ambient flow")
-      Style.reduceMotion = false
-      compare(standaloneViz.flowing, true, "reduceMotion=false allows flow while animate=true")
-      Style.reduceMotion = true
-      compare(standaloneViz.flowing, false)
-
-      // Leak count renders as a badge on the Pi-hole node in HeroViz.
-      Harness.pushFixture(fixtureUrl("leaks"))
-      var badgeTexts = allVisibleTexts(standaloneViz)
-      verify(badgeTexts.indexOf("2") >= 0, "leak count badge 2 rendered on HeroViz: " + JSON.stringify(badgeTexts))
+    function test_glance_first_on_a_380_card_built_on_first_open() {
+      compare(hub.page, "route")
+      verify(!hub.cursorActive, "the cursor starts hidden")
+      var glance = byName("squelchGlance")
+      verify(glance !== null, "the glance")
+      compare(glance.headline, "PI .153")
+      compare(glance.alarm, false)
+      compare(glance.alerts.length, 0, "healthy: all quiet")
+      verify(card().width <= 380 + 1 && card().width >= 360, "the 380 px card: " + card().width)
+      // the key line fits its line
+      var keys = walk(hub, function(n) { return typeof n.fits === "boolean" && typeof n.capacity === "number" })
+      compare(keys.length, 1)
+      verify(keys[0].fits, "the key line fits: " + keys[0].text)
+      // only the page that is up exists
+      compare(walk(hub, function(n) { return n.objectName === "squelchPassphrase" }).length, 0, "no Wi-Fi page while on the route")
+      // a panel never opened has built nothing
+      compare(idle.opened, false)
+      compare(walk(idle, function(n) { return n.objectName === "squelchKeys" }).length, 0, "nothing built before the first open")
     }
 
-    function test_pointer_vs_keyboard_navigation_and_watchdog_gate() {
-      // Pointer click on AP node opens Wi-Fi view with no keyboard cursor.
-      hub.openRouteNode("ap")
+    function test_the_glance_says_what_needs_attention_and_opens_its_page() {
+      Harness.pushFixture(fixtureUrl("watchdog-rest"))
+      var glance = byName("squelchGlance")
+      verify(glance.rows.length >= 1)
+      compare(glance.rows[0].level, "fault", "the threat comes first")
+      glance.alertClicked(glance.rows[0])
+      compare(hub.page, "watchdog")
+      Harness.pushFixture(fixtureUrl("bypassed"))
+      compare(byName("squelchGlance").alarm, true, "a bypass is the alarm colour")
+    }
+
+    function test_pages_by_arrows_digits_route_jacks_and_ipc() {
+      var kc = findKeyCatcher(hub)
+      verify(kc !== null, "PanelKeyCatcher instantiated")
+      // ←→ step through the pages
+      kc.moveRequested(1, 0)
       compare(hub.page, "wifi")
-      compare(hub.cursorActive, false, "pointer-opened view hides keyboard cursor")
-      // Finish the auto scan-if-stale started on entering Wi-Fi.
+      compare(hub.cursorActive, false, "a new page shows no cursor")
       tryVerify(function() { return Harness.activeAction() !== null })
       Harness.activeAction().complete(0, "{\"ok\":true}")
+      kc.moveRequested(1, 0)
+      compare(hub.page, "dns")
+      kc.moveRequested(1, 0)
+      compare(hub.page, "route", "no watchdog: after DNS the pages wrap round to the route (the kit's PageTabs)")
+      kc.moveRequested(-1, 0)
+      compare(hub.page, "dns")
+      kc.moveRequested(1, 0)
+      compare(hub.page, "route")
 
-      // Leaving with pointer hides cursor on main too.
-      hub.goBack(true)
-      compare(hub.page, "main")
-      compare(hub.cursorActive, false, "pointer back hides cursor")
-
-      // Keyboard move + activate opens view with keyboard cursor active and cursorPointer=false.
-      var kc = findKeyCatcher()
-      verify(kc !== null, "PanelKeyCatcher instantiated")
-      kc.moveRequested(0, 0)
+      // the first ↓ shows the cursor on the first jack; the next walks along
+      kc.moveRequested(0, 1)
       compare(hub.cursorActive, true)
       compare(hub.cursorPointer, false)
       compare(hub.cursor.row, "route")
-      hub.moveCursor(1, 0) // AP -> Pi-hole (without watchdog, opens dns)
-      hub.activateCursor()
-      compare(hub.page, "dns")
-      compare(hub.cursorActive, true, "keyboard-opened view keeps cursor active")
-      compare(hub.cursorPointer, false)
+      compare(hub.cursor.item, 0)
+      kc.moveRequested(0, 1)
+      compare(hub.cursor.item, 1, "↓ walks along the route's jacks")
+      wait(100) // a press within 80 ms of the last one is a held key's repeat
+      kc.activateRequested()
+      compare(hub.page, "dns", "the Pi-hole's jack opens DNS without a watchdog")
 
-      // Esc steps back to main, then closes panel.
-      hub.handleEscape()
-      compare(hub.page, "main")
-      compare(hub.opened, true)
-      hub.handleEscape()
-      compare(hub.opened, false)
-
-      // Re-open: watchdog refused when absent from snapshot.
-      hub.open()
-      kc.textKey("3", 0)
-      compare(hub.page, "main", "watchdog view refused without watchdog in state")
-      var ipc = findIpc()
-      verify(ipc !== null, "ShellIpc handler instantiated")
-      ipc.view("watchdog")
-      compare(hub.page, "main", "IPC refuses watchdog view when watchdog absent")
-
-      // Keys 1 and 2 work through PanelKeyCatcher.
+      // digits, refused for a page that is not there
       kc.textKey("1", 0)
+      compare(hub.page, "route")
+      kc.textKey("4", 0)
+      compare(hub.page, "route", "no watchdog page in this state")
+      var ipc = findIpc()
+      verify(ipc !== null)
+      ipc.view("watchdog")
+      compare(hub.page, "route", "IPC refuses the watchdog page when there is none")
+      kc.textKey("3", 0)
       compare(hub.page, "dns")
       kc.textKey("\b", 0)
-      compare(hub.page, "main")
+      compare(hub.page, "route", "Backspace goes back to the route")
 
-      // Once watchdog is present in snapshot, key 3, IPC, and Pi-hole route node open it.
+      // a pointer on a jack opens its page with no cursor
+      hub.openRouteNode("ap")
+      compare(hub.page, "wifi")
+      compare(hub.cursorActive, false)
+      tryVerify(function() { return Harness.activeAction() !== null })
+      Harness.activeAction().complete(0, "{\"ok\":true}")
+
+      // with a watchdog the Pi-hole's jack, 4 and IPC open it
       Harness.pushFixture(fixtureUrl("watchdog-rest"))
       hub.openRouteNode("ph")
       compare(hub.page, "watchdog")
-      hub.goBack(false)
-      compare(hub.page, "main")
-      hub.openRouteNode("up")
-      compare(hub.page, "dns")
-      hub.goBack(false)
-      ipc.view("watchdog")
+      kc.textKey("1", 0)
+      kc.textKey("4", 0)
       compare(hub.page, "watchdog")
       ipc.view("main")
-      compare(hub.page, "main")
+      compare(hub.page, "route", "main is the route's old name")
+      ipc.view("watchdog")
+      compare(hub.page, "watchdog")
+
+      // Esc closes from any page (no drill-down to step out of)
+      hub.handleEscape()
+      compare(hub.opened, false)
     }
 
-    function test_tls_mismatch_surfaces_in_hero_even_during_unreachable_and_fallback() {
-      Harness.pushFixture(fixtureUrl("unreachable"), function(s) {
-        s.pihole.tlsMismatch = true
-      })
+    function test_every_opening_starts_on_its_first_page() {
+      hub.setPage("dns", false)
+      hub.close()
+      hub.open()
+      compare(hub.page, "route")
+      Harness.pushFixture(fixtureUrl("offline"))
+      hub.close()
+      hub.open()
+      compare(hub.page, "wifi", "no link: the networks to join")
+    }
+
+    function test_no_carrier_says_one_sentence_and_offers_one_fix() {
+      Squelch.SquelchService.down = true
+      var nc = byName("squelchNoCarrier")
+      verify(nc !== null && nc.visible, "NO CARRIER replaces the panel")
+      verify(!byName("squelchGlance").parent.visible, "the glance and pages are hidden")
+      var kc = findKeyCatcher(hub)
+      kc.activateRequested()
+      // the fix starts the watcher now
+      tryVerify(function() { return Harness.watchProc() !== null })
+      Squelch.SquelchService.down = false
+      verify(!nc.visible)
+    }
+
+    function test_tls_mismatch_shows_on_the_route_even_while_unreachable_or_failed_over() {
+      Harness.pushFixture(fixtureUrl("unreachable"), function(s) { s.pihole.tlsMismatch = true })
       compare(hub.hero.kind, "unreachable")
       compare(hub.hero.apiIssue, "tls")
       var texts = allVisibleTexts(hub)
-      verify(texts.some(function(t) { return t.indexOf("certificate changed") >= 0 }),
-             "Hero renders certificate changed text while unreachable: " + JSON.stringify(texts))
-
-      Harness.pushFixture(fixtureUrl("fallback"), function(s) {
-        s.pihole.tlsMismatch = true
-      })
+      verify(texts.some(function(t) { return t.indexOf("certificate changed") >= 0 }), JSON.stringify(texts))
+      Harness.pushFixture(fixtureUrl("fallback"), function(s) { s.pihole.tlsMismatch = true })
       compare(hub.hero.kind, "fallback")
-      compare(hub.hero.apiIssue, "tls")
       texts = allVisibleTexts(hub)
-      verify(texts.some(function(t) { return t.indexOf("certificate changed") >= 0 }),
-             "Hero renders certificate changed text while failed over: " + JSON.stringify(texts))
+      verify(texts.some(function(t) { return t.indexOf("certificate changed") >= 0 }), JSON.stringify(texts))
     }
   }
 }

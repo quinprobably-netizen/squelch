@@ -57,6 +57,7 @@ runtime_dirs=(
   components
   i18n
   lib
+  pages
 )
 
 for f in "${runtime_files[@]}"; do

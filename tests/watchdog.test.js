@@ -23,17 +23,10 @@ function edited(name, edit) {
   edit(r)
   return Model.effective(Model.normalizeState(r), Model.emptyPending(), NOW_MS, NOW_MS)
 }
-function layoutOf(v, ui) {
-  const jacks = v.watchdog.bay.jacks
-  return Model.bayLayout(Model.holdOrder([], jacks), ui || { ticketMac: "", scroll: 0 }, jacks)
-}
-// The rows the watchdog view has for a fixture with a ticket, flip, pin, scroll.
-function rowsOf(v, ctx, scroll) {
+// The rows the watchdog page has for a fixture with a ticket, flip, pin.
+function rowsOf(v, ctx) {
   const c = Object.assign({ view: "watchdog", flip: false, ticket: null, pinOpen: false }, ctx || {})
-  const jacks = v.watchdog.bay.jacks
-  const order = Model.holdOrder([], jacks)
-  c.order = order
-  c.layout = Model.bayLayout(order, { ticketMac: c.ticket && c.ticket.kind === "device" ? c.ticket.mac : "", scroll: scroll || 0, ticket: !!c.ticket }, jacks)
+  c.order = Model.holdOrder([], v.watchdog.bay.jacks)
   return Model.focusRows(v, c)
 }
 
@@ -331,41 +324,6 @@ test("main view's route row has the resolver as a stop, and the cursor still sta
 
 // ---- navigation ------------------------------------------------------------
 
-test("navOpen takes the watchdog view with no effects; back returns to where the cursor was", () => {
-  const o = Model.navOpen(Model.navInit(), "watchdog", { row: "route", item: 1 })
-  assert.equal(o.nav.view, "watchdog")
-  assert.deepEqual(o.effects, [])
-  assert.deepEqual(o.nav.returnCursor, { row: "route", item: 1 })
-  assert.equal(Model.navOpen(o.nav, "watchdog", null).nav, o.nav, "already there")
-  const b = Model.navBack(o.nav)
-  assert.deepEqual([b.nav.view, b.left, b.cursor], ["main", true, { row: "route", item: 1 }])
-  const from = Model.navOpen(Model.navOpen(Model.navInit(), "dns", { row: "route", item: 2 }).nav, "watchdog", null)
-  assert.equal(from.nav.view, "watchdog")
-  assert.deepEqual(from.nav.returnCursor, { row: "route", item: 2 }, "one back to the main view")
-})
-
-test("Esc: pin, flip, ticket, in that order, after the older steps and before back", () => {
-  const e = Model.escapeStep
-  const all = { armed: true, confirm: true, password: true, pin: true, flip: true, ticket: true, view: "watchdog" }
-  assert.equal(e(all), "disarm")
-  delete all.armed
-  assert.equal(e(all), "confirm")
-  delete all.confirm
-  assert.equal(e(all), "password")
-  delete all.password
-  assert.equal(e(all), "pin")
-  delete all.pin
-  assert.equal(e(all), "flip")
-  delete all.flip
-  assert.equal(e(all), "ticket")
-  delete all.ticket
-  assert.equal(e(all), "back")
-  assert.equal(e({ view: "main" }), "close")
-  assert.equal(e({ ticket: { kind: "device", mac: mac(1) }, view: "watchdog" }), "ticket", "a ticket object counts")
-  assert.equal(e({ pinOpen: true, view: "watchdog" }), "pin")
-  assert.equal(e({ ticket: null, flip: false, pin: false, view: "watchdog" }), "back")
-})
-
 // ---- the held order --------------------------------------------------------
 
 test("holdOrder: the jacks' order at first; then the held ones that still exist, new ones at the end", () => {
@@ -432,106 +390,6 @@ test("holdOrder: a jack that arrives goes in front of the offline ones, which st
 })
 
 // ---- the bays --------------------------------------------------------------
-
-test("bayLayout, 8 devices: one bay, everything shown, no pager", () => {
-  const l = layoutOf(view("watchdog-rest"))
-  assert.equal(l.bays.length, 1)
-  assert.equal(l.bays[0].length, 8)
-  assert.deepEqual(l.shown, [0, 1])
-  assert.equal(l.scroll, 0)
-  assert.equal(l.pager, null)
-  assert.deepEqual(l.bays[0], wd("rest").bay.jacks.map((j) => j.mac))
-})
-
-test("bayLayout, up to 16 devices: both bays shown, no pager; 17 gets one", () => {
-  const order = Array.from({ length: 16 }, (_, i) => mac(i + 1))
-  const l = Model.bayLayout(order, { ticketMac: "", scroll: 0 })
-  assert.deepEqual([l.bays.length, l.shown, l.pager], [2, [0, 2], null])
-  const l17 = Model.bayLayout(order.concat([mac(17)]), { ticketMac: "", scroll: 0 })
-  assert.deepEqual(l17.bays.map((b) => b.length), [8, 8, 1])
-  assert.deepEqual(l17.pager, { from: 1, to: 2, total: 3, upRing: false, downRing: false, canUp: false, canDown: true })
-  assert.deepEqual(Model.bayLayout(order.slice(0, 3), { ticketMac: "", scroll: 5 }).bays, [order.slice(0, 3)])
-  const empty = Model.bayLayout([], { ticketMac: "", scroll: 3 })
-  assert.deepEqual(empty, { bays: [], shown: [0, 0], scroll: 0, pager: null })
-  assert.deepEqual(Model.bayLayout(undefined, undefined), empty)
-})
-
-test("bayLayout, 30 devices: four bays of 8, 8, 8 and 6, two in view, the pager says which", () => {
-  const v = view("watchdog-n30")
-  const l = layoutOf(v)
-  assert.deepEqual(l.bays.map((b) => b.length), [8, 8, 8, 6])
-  assert.deepEqual(l.shown, [0, 2])
-  assert.deepEqual(l.pager, { from: 1, to: 2, total: 4, upRing: false, downRing: false, canUp: false, canDown: true })
-  const mid = layoutOf(v, { ticketMac: "", scroll: 1 })
-  assert.deepEqual([mid.shown, mid.scroll], [[1, 2], 1])
-  assert.deepEqual(mid.pager, { from: 2, to: 3, total: 4, upRing: true, downRing: false, canUp: true, canDown: true }, "the alerting jacks are in bay 1, above")
-  const end = layoutOf(v, { ticketMac: "", scroll: 2 })
-  assert.deepEqual(end.pager, { from: 3, to: 4, total: 4, upRing: true, downRing: false, canUp: true, canDown: false })
-  assert.deepEqual(end.bays[3].length, 6)
-})
-
-test("bayLayout clamps the scroll to what exists, and a bad one is 0", () => {
-  const v = view("watchdog-n30")
-  assert.equal(layoutOf(v, { ticketMac: "", scroll: 99 }).scroll, 2)
-  assert.deepEqual(layoutOf(v, { ticketMac: "", scroll: 99 }).shown, [2, 2])
-  assert.equal(layoutOf(v, { ticketMac: "", scroll: -4 }).scroll, 0)
-  assert.equal(layoutOf(v, { ticketMac: "", scroll: NaN }).scroll, 0)
-  assert.equal(layoutOf(v, { ticketMac: "", scroll: "x" }).scroll, 0)
-  assert.equal(layoutOf(v, { ticketMac: "", scroll: 1.7 }).scroll, 1)
-  assert.equal(layoutOf(v, {}).scroll, 0)
-  assert.equal(layoutOf(v, null).scroll, 0)
-})
-
-test("bayLayout with a ticket open shows that jack's bay alone and scrolls to it", () => {
-  const v = view("watchdog-n30")
-  const jacks = v.watchdog.bay.jacks
-  const old = jacks.find((j) => j.tail === ":0f")
-  const l = layoutOf(v, { ticketMac: old.mac, scroll: 0 })
-  assert.deepEqual(l.shown, [3, 1], "the offline laptop is in the last bay")
-  assert.equal(l.scroll, 3)
-  assert.deepEqual(l.pager, { from: 4, to: 4, total: 4, upRing: true, downRing: false, canUp: true, canDown: false })
-  const near = layoutOf(v, { ticketMac: jacks[9].mac, scroll: 3 })
-  assert.deepEqual(near.shown, [1, 1], "the ticket's bay wins over the scroll")
-  assert.deepEqual(near.pager, { from: 2, to: 2, total: 4, upRing: true, downRing: false, canUp: true, canDown: true })
-  const top = layoutOf(v, { ticketMac: jacks[0].mac, scroll: 2 })
-  assert.deepEqual(top.shown, [0, 1])
-  assert.deepEqual(top.pager.upRing, false)
-  // with two bays a ticket still shrinks the board, and then a pager appears
-  const two = Array.from({ length: 16 }, (_, i) => mac(i + 1))
-  const t = Model.bayLayout(two, { ticketMac: mac(12), scroll: 0 })
-  assert.deepEqual([t.shown, t.pager.total, t.pager.canUp, t.pager.canDown], [[1, 1], 2, true, false])
-  // a ticket with no jack (the ARP spoof's) shrinks it at the scroll it had
-  const arp = Model.bayLayout(two, { ticketMac: "", scroll: 1, ticket: true })
-  assert.deepEqual([arp.shown, arp.scroll], [[1, 1], 1])
-  // a ticket for a jack that is gone shows nothing special
-  assert.deepEqual(Model.bayLayout(two, { ticketMac: mac(500), scroll: 0 }).shown, [0, 1])
-  // one bay: nothing to page, ticket or not
-  assert.equal(layoutOf(view("watchdog-rest"), { ticketMac: wd("rest").bay.jacks[3].mac, scroll: 0 }).pager, null)
-})
-
-test("the rings: an alerting jack in a bay above or below the ones in view", () => {
-  const v = view("watchdog-n30")
-  const jacks = v.watchdog.bay.jacks
-  // the order reversed: the alerting ·40 and ·216 sit in the last bay, the offline pair first
-  const rev = Model.holdOrder([], jacks.slice().reverse())
-  const top = Model.bayLayout(rev, { ticketMac: "", scroll: 0 }, jacks)
-  assert.deepEqual([top.pager.upRing, top.pager.downRing], [false, true], "below")
-  const mid = Model.bayLayout(rev, { ticketMac: "", scroll: 1 }, jacks)
-  assert.deepEqual([mid.pager.upRing, mid.pager.downRing], [false, true], "bays 1 and 2 are in view, bay 3 is still below")
-  const bottom = Model.bayLayout(rev, { ticketMac: "", scroll: 2 }, jacks)
-  assert.deepEqual([bottom.pager.upRing, bottom.pager.downRing], [false, false], "bay 3 is in view")
-  // and with the alert in the first bay, scrolled past it
-  const first = Model.bayLayout(Model.holdOrder([], jacks), { ticketMac: "", scroll: 2 }, jacks)
-  assert.deepEqual([first.pager.upRing, first.pager.downRing], [true, false], "above")
-  // no jacks given, no rings
-  assert.deepEqual([Model.bayLayout(rev, { scroll: 0 }).pager.upRing, Model.bayLayout(rev, { scroll: 0 }).pager.downRing], [false, false])
-  // a lamp "" is no alert
-  const calm = view("watchdog-calm").watchdog.bay.jacks
-  const mixed = Model.bayLayout(Array.from({ length: 30 }, (_, i) => mac(i + 1)), { scroll: 0 }, calm.concat([{ mac: mac(30), lamp: "" }]))
-  assert.deepEqual([mixed.pager.upRing, mixed.pager.downRing], [false, false])
-  const lit = Model.bayLayout(Array.from({ length: 30 }, (_, i) => mac(i + 1)), { scroll: 0 }, [{ mac: mac(30), lamp: "warn" }])
-  assert.deepEqual([lit.pager.upRing, lit.pager.downRing], [false, true])
-})
 
 // ---- the gate clock --------------------------------------------------------
 
@@ -681,117 +539,36 @@ test("argvWatchdog never takes a PIN: pin has set and clear and nothing else", (
 
 // ---- the keyboard rows -----------------------------------------------------
 
-test("watchdog rows at rest: back, the lit lamps, the bay, normal, the queue and its calls, pin", () => {
-  const rows = rowsOf(view("watchdog-rest"))
-  assert.deepEqual(ids(rows), ["back", "lamps", "bay:0", "normal", "queue", "call:1", "call:2", "pin"])
-  assert.deepEqual(row(rows, "back").items, ["back"])
-  assert.deepEqual(row(rows, "lamps").items, ["threat", "new_device"], "the lit ones, in the lamp row's order")
-  assert.deepEqual(row(rows, "bay:0").items, wd("rest").bay.jacks.map((j) => j.mac), "a bay's items are its macs, in the held order")
-  assert.deepEqual(row(rows, "normal").items, ["key"])
-  assert.deepEqual(row(rows, "queue").items, ["dismissall"])
-  assert.deepEqual(row(rows, "call:1").items, ["open"])
-  assert.deepEqual(row(rows, "pin").items, ["change", "clear"], "a PIN is set")
-})
-
-test("watchdog rows when calm: no lamps row, no queue", () => {
-  const rows = rowsOf(view("watchdog-calm"))
-  assert.deepEqual(ids(rows), ["back", "bay:0", "normal", "pin"])
-  assert.deepEqual(ids(rowsOf(edited("calm", (r) => { r.watchdog.pinSet = false }))), ["back", "bay:0", "normal", "pin"])
-  assert.deepEqual(row(rowsOf(edited("calm", (r) => { r.watchdog.pinSet = false })), "pin").items, ["set"], "no PIN: Set")
-})
-
-test("watchdog rows: calls newest first, the ARP spoof among them, lamps by kind", () => {
-  const rows = rowsOf(view("watchdog-arp"))
-  assert.deepEqual(ids(rows), ["back", "lamps", "bay:0", "normal", "queue", "call:3", "call:1", "call:2", "pin"])
-  assert.deepEqual(row(rows, "lamps").items, ["threat", "new_device", "arp_spoof"])
-  assert.deepEqual(ids(rowsOf(view("watchdog-mode"))), ["back", "lamps", "bay:0", "normal", "queue", "call:1", "call:2", "pin"])
-})
-
-test("watchdog rows, 30 devices: two bays and the pager, scrolled", () => {
-  const v = view("watchdog-n30")
-  const rows = rowsOf(v)
-  assert.deepEqual(ids(rows), ["back", "lamps", "bay:0", "bay:1", "normal", "pager", "queue", "call:1", "call:2", "pin"])
-  assert.equal(row(rows, "bay:0").items.length, 8)
-  assert.deepEqual(row(rows, "pager").items, ["up", "down"])
-  const jacks = v.watchdog.bay.jacks
-  assert.deepEqual(row(rows, "bay:1").items, jacks.slice(8, 16).map((j) => j.mac))
-  const scrolled = rowsOf(v, null, 2)
-  assert.deepEqual(ids(scrolled).slice(0, 5), ["back", "lamps", "bay:2", "bay:3", "normal"], "bays are counted from the first")
-  assert.equal(row(scrolled, "bay:3").items.length, 6)
-  assert.deepEqual(ids(rowsOf(v, null, 99)).slice(2, 4), ["bay:2", "bay:3"], "scroll clamped")
-})
-
-test("watchdog rows: the NORMAL confirm sits under the key, before the pager", () => {
-  const rows = rowsOf(view("watchdog-n30"), { flip: true })
-  assert.deepEqual(ids(rows).slice(0, 7), ["back", "lamps", "bay:0", "bay:1", "normal", "flip", "pager"])
-  assert.deepEqual(row(rows, "flip").items, ["flip", "cancel"])
-  assert.equal(ids(rowsOf(view("watchdog-rest"))).includes("flip"), false)
-})
-
-test("watchdog rows: the PIN row while its field is open", () => {
-  const rows = rowsOf(view("watchdog-rest"), { pinOpen: true })
-  assert.equal(ids(rows)[ids(rows).length - 1], "pin")
-  assert.deepEqual(row(rows, "pin").items, ["set", "cancel"])
-  assert.deepEqual(row(rowsOf(view("watchdog-calm"), { pinOpen: true }), "pin").items, ["set", "cancel"])
-})
-
-test("device ticket: a blocked jack has label, patch, gate, actions; the board shrinks to its bay", () => {
-  const v = view("watchdog-n30")
-  const m = jackOf("n30", "·216").mac
-  const rows = rowsOf(v, { ticket: { kind: "device", mac: m, alertId: null } })
-  assert.deepEqual(ids(rows), ["back", "lamps", "bay:0", "normal", "pager", "queue", "call:1", "call:2", "label", "patch", "gate", "tactions", "pin"])
-  assert.deepEqual(row(rows, "label").items, ["edit"])
-  assert.deepEqual(row(rows, "patch").items, ["blocked", "pass"])
-  assert.deepEqual(row(rows, "gate").items, ["300", "1800", "3600"])
-  assert.deepEqual(row(rows, "tactions").items, ["know", "close"], "a new device is marked known")
-  const old = rowsOf(v, { ticket: { kind: "device", mac: jackOf("n30", ":0f").mac, alertId: null } })
-  assert.deepEqual(ids(old).slice(0, 4), ["back", "lamps", "bay:3", "normal"], "the ticket's bay")
-})
-
-test("device ticket: an open gate offers Shut now alone; a known one can be forgotten", () => {
-  const rows = rowsOf(view("watchdog-rest"), { ticket: { kind: "device", mac: jackOf("rest", "·23").mac, alertId: null } })
-  assert.deepEqual(row(rows, "gate").items, ["shut"])
-  assert.deepEqual(row(rows, "patch").items, ["blocked", "pass"])
-  assert.deepEqual(row(rows, "tactions").items, ["forget", "close"])
-  // a gate that has run out reads as shut, when the clock is given
-  const ctx = { view: "watchdog", ticket: { kind: "device", mac: jackOf("rest", "·23").mac, alertId: null }, order: Model.holdOrder([], wd("rest").bay.jacks) }
-  assert.deepEqual(row(Model.focusRows(view("watchdog-rest"), Object.assign({ nowS: NOW_S + 900 }, ctx)), "gate").items, ["300", "1800", "3600"])
-  assert.deepEqual(row(Model.focusRows(view("watchdog-rest"), Object.assign({ nowS: NOW_S }, ctx)), "gate").items, ["shut"])
-})
-
 test("device ticket: a jack that passes has no gate row; ALWAYS and FIXED have no cord and no gate", () => {
   const pass = rowsOf(view("watchdog-rest"), { ticket: { kind: "device", mac: jackOf("rest", "·40").mac, alertId: null } })
-  assert.deepEqual(ids(pass).slice(-4), ["label", "patch", "tactions", "pin"], "already ADS PASS: no gate")
-  assert.deepEqual(row(pass, "tactions").items, ["forget", "close"])
+  assert.deepEqual(ids(pass), ["label", "patch", "tactions"], "already ADS PASS: no gate; a detail has its own stops alone")
+  assert.deepEqual(row(pass, "tactions").items, ["forget"], "no Close: Esc and ‹ do that")
   const router = rowsOf(view("watchdog-rest"), { ticket: { kind: "device", mac: jackOf("rest", "·1").mac, alertId: null } })
-  assert.deepEqual(ids(router).slice(-3), ["label", "tactions", "pin"])
-  assert.deepEqual(row(router, "tactions").items, ["close"], "the router is never forgotten")
+  assert.deepEqual(ids(router), ["label"], "the router is never forgotten, so it has no buttons")
   const printer = rowsOf(view("watchdog-n30"), { ticket: { kind: "device", mac: jackOf("n30", "·31").mac, alertId: null } })
-  assert.deepEqual(ids(printer).slice(-3), ["label", "tactions", "pin"], "fixed: only the label")
-  assert.deepEqual(row(printer, "tactions").items, ["forget", "close"])
+  assert.deepEqual(ids(printer), ["label", "tactions"], "fixed: only the label")
+  assert.deepEqual(row(printer, "tactions").items, ["forget"])
 })
 
 test("device ticket in the exempt-by-default mode: a cord and a passing jack read from the same patch", () => {
   const pc = rowsOf(view("watchdog-mode"), { ticket: { kind: "device", mac: jackOf("mode", "·10").mac, alertId: null } })
-  assert.deepEqual(ids(pc).slice(-5), ["label", "patch", "gate", "tactions", "pin"], "a cord to blocked is blocked: it can have a gate")
+  assert.deepEqual(ids(pc), ["label", "patch", "gate", "tactions"], "a cord to blocked is blocked: it can have a gate")
   const free = rowsOf(view("watchdog-mode"), { ticket: { kind: "device", mac: jackOf("mode", "·51").mac, alertId: null } })
-  assert.deepEqual(ids(free).slice(-4), ["label", "patch", "tactions", "pin"], "·51 passes by the normal wiring: no gate")
+  assert.deepEqual(ids(free), ["label", "patch", "tactions"], "·51 passes by the normal wiring: no gate")
 })
 
 test("device ticket: an offline jack has no gate (the Pi has none for it); an unknown or gone jack has Close alone", () => {
   const old = rowsOf(view("watchdog-n30"), { ticket: { kind: "device", mac: jackOf("n30", ":0f").mac, alertId: null } })
-  assert.deepEqual(ids(old).slice(-4), ["label", "patch", "tactions", "pin"])
-  assert.deepEqual(row(old, "tactions").items, ["forget", "close"])
+  assert.deepEqual(ids(old), ["label", "patch", "tactions"])
+  assert.deepEqual(row(old, "tactions").items, ["forget"])
   const gone = rowsOf(view("watchdog-rest"), { ticket: { kind: "device", mac: mac(777), alertId: null } })
-  assert.deepEqual(ids(gone).slice(-2), ["tactions", "pin"])
-  assert.deepEqual(row(gone, "tactions").items, ["close"])
-  assert.deepEqual(ids(gone).slice(0, 3), ["back", "lamps", "bay:0"])
+  assert.deepEqual(ids(gone), [], "a gone device has nothing to press: the panel closes its page")
 })
 
 test("alert ticket: dismiss, Mark known for a new device, Open for a jack (no Close: Esc and the call's row do that)", () => {
   const v = view("watchdog-rest")
   const newDev = rowsOf(v, { ticket: { kind: "alert", mac: null, alertId: 2 } })
-  assert.deepEqual(ids(newDev).slice(-2), ["tactions", "pin"])
+  assert.deepEqual(ids(newDev), ["tactions"], "a detail has its own stops alone")
   assert.deepEqual(row(newDev, "tactions").items, ["dismiss", "know", "open"])
   const threat = rowsOf(v, { ticket: { kind: "alert", mac: null, alertId: 1 } })
   assert.deepEqual(row(threat, "tactions").items, ["dismiss", "open"])
@@ -809,46 +586,6 @@ test("alert ticket: dismiss, Mark known for a new device, Open for a jack (no Cl
   // an alert that is gone has no buttons (its ticket closes with the next state)
   assert.equal(row(rowsOf(v, { ticket: { kind: "alert", mac: null, alertId: 99 } }), "tactions"), undefined)
   assert.equal(row(rowsOf(v, { ticket: { kind: "alert", mac: null, alertId: null } }), "tactions"), undefined)
-})
-
-test("rows with no layout in the ctx work it out from the order, or from the jacks", () => {
-  const v = view("watchdog-n30")
-  assert.deepEqual(ids(Model.focusRows(v, { view: "watchdog" })).slice(0, 6), ["back", "lamps", "bay:0", "bay:1", "normal", "pager"])
-  const reversed = Model.holdOrder([], v.watchdog.bay.jacks.slice().reverse())
-  const r = Model.focusRows(v, { view: "watchdog", order: reversed })
-  assert.equal(row(r, "bay:0").items[0], v.watchdog.bay.jacks[29].mac)
-  const t = Model.focusRows(v, { view: "watchdog", ticket: { kind: "device", mac: v.watchdog.bay.jacks[29].mac, alertId: null }, order: reversed })
-  assert.equal(ids(t).includes("bay:3"), false, "the last jack is first in the reversed order: bay 0")
-  assert.equal(ids(t).includes("bay:0"), true)
-  assert.equal(ids(Model.focusRows(v, { view: "watchdog", ticket: { kind: "other" } })).includes("label"), false, "an unknown ticket kind is no ticket")
-})
-
-test("the watchdog view's cursor starts on the way back, with or without a ticket, and walks the rows", () => {
-  for (const n of FIXTURES) {
-    for (const ticket of [null, { kind: "device", mac: wd(n).bay.jacks[0].mac, alertId: null }, { kind: "alert", mac: null, alertId: 1 }]) {
-      const rows = rowsOf(view("watchdog-" + n), { ticket })
-      assert.deepEqual(Model.initialCursor(rows, "watchdog"), { row: "back", item: 0 }, n)
-      for (const r of rows) assert.ok(r.items.length >= 1, n + " " + r.id)
-      assert.equal(new Set(ids(rows)).size, rows.length, n + ": row ids are unique")
-    }
-  }
-  const rows = rowsOf(view("watchdog-rest"))
-  let r = Model.moveFocus(rows, Model.initialCursor(rows, "watchdog"), 0, 1, {})
-  assert.equal(r.cursor.row, "lamps")
-  r = Model.moveFocus(rows, r.cursor, 0, 1, r.memory)
-  assert.deepEqual(r.cursor, { row: "bay:0", item: 0 })
-  r = Model.moveFocus(rows, r.cursor, 1, 0, r.memory)
-  r = Model.moveFocus(rows, r.cursor, 1, 0, r.memory)
-  assert.deepEqual(r.cursor, { row: "bay:0", item: 2 }, "left and right walk the jacks of a bay")
-  r = Model.moveFocus(rows, r.cursor, 0, 1, r.memory)
-  r = Model.moveFocus(rows, r.cursor, 0, -1, r.memory)
-  assert.deepEqual(r.cursor, { row: "bay:0", item: 2 }, "and a bay remembers the jack")
-  assert.deepEqual(Model.settleCursor(rowsOf(view("watchdog-calm")), { row: "queue", item: 0 }, 2), { row: "normal", item: 0 }, "a cursor on a vanished row lands nearby")
-})
-
-test("the dns and wifi views' rows are as they were", () => {
-  assert.deepEqual(ids(Model.focusRows(view("watchdog-rest"), { view: "dns" })).slice(0, 3), ["back", "choice:pihole", "choice:auto"])
-  assert.deepEqual(ids(Model.focusRows(view("watchdog-rest"), { view: "main" })).slice(0, 2), ["header", "route"])
 })
 
 // ---- the board's words (components/PatchBay.qml, WatchdogView.qml) -----------
@@ -887,44 +624,11 @@ test("jackReadout: the name and the state of a jack, as the mockup's line under 
   assert.equal(read("rest", "·51").isNew, false)
 })
 
-test("strong and sentenceRuns: a sentence as words, the strong ones marked, no space lost", () => {
-  const runs = Model.sentenceRuns("Normal is " + Model.strong("ADS PASS") + ": no cord, ads allowed.")
-  assert.deepEqual(runs.map((r) => r.text), ["Normal ", "is ", "ADS ", "PASS", ": ", "no ", "cord, ", "ads ", "allowed."])
-  assert.deepEqual(runs.filter((r) => r.strong).map((r) => r.text), ["ADS ", "PASS"])
-  assert.equal(runs.map((r) => r.text).join(""), "Normal is ADS PASS: no cord, ads allowed.", "the runs say the sentence")
-  const jack = Model.sentenceRuns(Model.strong("Sam's phone") + " ·23 · gate open, 14:32 left")
-  assert.equal(jack.map((r) => r.text).join(""), "Sam's phone ·23 · gate open, 14:32 left", "the space after the name stays")
-  assert.deepEqual(jack.filter((r) => r.strong).map((r) => r.text.trim()), ["Sam's", "phone"])
-  assert.deepEqual(Model.sentenceRuns(""), [])
-  assert.deepEqual(Model.sentenceRuns(null), [])
-  assert.deepEqual(Model.sentenceRuns("one"), [{ text: "one", strong: false }])
-  assert.equal(Model.strong("a\u0001b\u0002c"), "\u0001abc\u0002", "the markers cannot be forged from inside")
-  assert.equal(Model.sentenceRuns(Model.strong("x\u0002 y") + " z").filter((r) => r.strong).length, 2)
-})
-
 test("boardHead: qbp's address, the devices on the board and how many are offline", () => {
   assert.deepEqual(Model.boardHead(view("watchdog-rest")), { qbp: "·2", devices: 8, offline: 0 })
   assert.deepEqual(Model.boardHead(view("watchdog-n30")), { qbp: "·2", devices: 30, offline: 2 })
   assert.deepEqual(Model.boardHead(view("healthy")), { qbp: "·153", devices: 0, offline: 0 }, "a Pi-hole without a watchdog has no devices")
   assert.equal(Model.boardHead(view("unconfigured")).qbp, "", "no Pi-hole, no address")
-})
-
-test("lampKey: the catalog's word for each lamp kind has no underscore", () => {
-  assert.deepEqual(wd("rest").bay.lamps.map((l) => Model.lampKey(l.kind)), ["threat", "newDevice", "arpSpoof", "rebind", "lookups"])
-  assert.equal(Model.lampKey("something else"), "threat")
-})
-
-test("bayCursorMac: the jack the keyboard cursor is on, nothing on any other row", () => {
-  const v = view("watchdog-n30")
-  const jacks = v.watchdog.bay.jacks
-  const order = Model.holdOrder([], jacks)
-  const layout = Model.bayLayout(order, { ticketMac: "", scroll: 2 }, jacks)
-  assert.equal(Model.bayCursorMac(layout, { row: "bay:2", item: 0 }), layout.bays[2][0])
-  assert.equal(Model.bayCursorMac(layout, { row: "bay:3", item: 5 }), layout.bays[3][5])
-  assert.equal(Model.bayCursorMac(layout, { row: "bay:3", item: 99 }), layout.bays[3][layout.bays[3].length - 1], "an item past the end is the last")
-  for (const row of ["back", "lamps", "normal", "pager", "bay:9", "bay:", "bay:x"]) assert.equal(Model.bayCursorMac(layout, { row, item: 0 }), "", row)
-  assert.equal(Model.bayCursorMac(layout, null), "")
-  assert.equal(Model.bayCursorMac(null, { row: "bay:0", item: 0 }), "")
 })
 
 test("jackOf and callOf find a jack by its mac and a call by its id", () => {
@@ -1225,4 +929,80 @@ test("queueAction: first in first out, one press once, the last label wins, a PI
   assert.equal(Model.queueAction(undefined, null, "").took, false)
   assert.equal(Model.queueAction("x", { args: [] }, "").took, false)
   assert.deepEqual(Model.queueAction(undefined, entry("ack", [3]), "").queue.length, 1)
+})
+
+// ---- the watchdog page's stops (Phosphor) ------------------------------------
+
+const devs = (n) => Model.holdOrder([], wd(n).bay.jacks).map((m) => "dev:" + m)
+
+test("Esc: the older steps, then the PIN, the default's confirm, the detail, then the panel closes", () => {
+  const e = Model.escapeStep
+  const all = { armed: true, asked: true, confirm: true, password: true, pin: true, flip: true, ticket: true }
+  const order = []
+  for (const k of ["armed", "asked", "confirm", "password", "pin", "flip", "ticket"]) { order.push(e(all)); delete all[k] }
+  order.push(e(all))
+  assert.deepEqual(order, ["disarm", "unask", "confirm", "password", "pin", "flip", "ticket", "close"])
+  assert.equal(e({ ticket: { kind: "device", mac: mac(1) } }), "ticket", "a ticket object counts")
+  assert.equal(e({ pinOpen: true }), "pin")
+  assert.equal(e({ ticket: null, flip: false, pin: false }), "close")
+})
+
+test("the list at rest: Dismiss all and the alerts newest first, every device in the held order, the default, the PIN", () => {
+  const rows = rowsOf(view("watchdog-rest"))
+  assert.deepEqual(ids(rows), ["queue", "call:1", "call:2"].concat(devs("rest"), ["normal", "pin"]))
+  assert.deepEqual(row(rows, "queue").items, ["dismissall"])
+  assert.deepEqual(row(rows, "call:1").items, ["open"])
+  assert.deepEqual(row(rows, devs("rest")[0]).items, ["open"])
+  assert.deepEqual(row(rows, "normal").items, ["key"])
+  assert.deepEqual(row(rows, "pin").items, ["change", "clear"], "a PIN is set")
+  assert.deepEqual(ids(rowsOf(view("watchdog-arp"))).slice(0, 4), ["queue", "call:3", "call:1", "call:2"], "the ARP spoof among them, newest first")
+})
+
+test("the list when calm: no alerts, no Dismiss all; Set without a PIN", () => {
+  assert.deepEqual(ids(rowsOf(view("watchdog-calm"))), devs("calm").concat(["normal", "pin"]))
+  assert.deepEqual(row(rowsOf(edited("calm", (r) => { r.watchdog.pinSet = false })), "pin").items, ["set"])
+})
+
+test("the default's confirm sits under it; the PIN row while its field is open", () => {
+  const rows = rowsOf(view("watchdog-n30"), { flip: true })
+  const at = ids(rows).indexOf("normal")
+  assert.equal(ids(rows)[at + 1], "flip")
+  assert.deepEqual(row(rows, "flip").items, ["flip", "cancel"])
+  assert.equal(ids(rowsOf(view("watchdog-rest"))).includes("flip"), false)
+  const pin = rowsOf(view("watchdog-rest"), { pinOpen: true })
+  assert.equal(ids(pin)[ids(pin).length - 1], "pin")
+  assert.deepEqual(row(pin, "pin").items, ["set", "cancel"])
+})
+
+test("a device's page: label, patch, gate, Mark known; an open gate offers Block again alone", () => {
+  const rows = rowsOf(view("watchdog-n30"), { ticket: { kind: "device", mac: jackOf("n30", "·216").mac, alertId: null } })
+  assert.deepEqual(ids(rows), ["label", "patch", "gate", "tactions"])
+  assert.deepEqual(row(rows, "label").items, ["edit"])
+  assert.deepEqual(row(rows, "patch").items, ["blocked", "pass"])
+  assert.deepEqual(row(rows, "gate").items, ["300", "1800", "3600"])
+  assert.deepEqual(row(rows, "tactions").items, ["know"], "a new device is marked known")
+  const open = rowsOf(view("watchdog-rest"), { ticket: { kind: "device", mac: jackOf("rest", "·23").mac, alertId: null } })
+  assert.deepEqual(row(open, "gate").items, ["shut"])
+  assert.deepEqual(row(open, "tactions").items, ["forget"])
+  const ctx = { view: "watchdog", ticket: { kind: "device", mac: jackOf("rest", "·23").mac, alertId: null }, order: Model.holdOrder([], wd("rest").bay.jacks) }
+  assert.deepEqual(row(Model.focusRows(view("watchdog-rest"), Object.assign({ nowS: NOW_S + 900 }, ctx)), "gate").items, ["300", "1800", "3600"], "a gate that ran out reads as shut")
+})
+
+test("the watchdog cursor starts on the first alert or device, or a detail's first stop; never on Dismiss all", () => {
+  for (const n of FIXTURES) {
+    for (const ticket of [null, { kind: "device", mac: wd(n).bay.jacks[0].mac, alertId: null }, { kind: "alert", mac: null, alertId: 1 }]) {
+      const rows = rowsOf(view("watchdog-" + n), { ticket })
+      const c = Model.initialCursor(rows, "watchdog")
+      assert.notEqual(c.row, "queue", n)
+      if (!ticket && rows.length) assert.ok(/^(call:|dev:|normal)/.test(c.row), n + " " + c.row)
+      if (ticket && ticket.kind === "device") assert.equal(c.row, "label", n)
+      for (const r of rows) assert.ok(r.items.length >= 1, n + " " + r.id)
+      assert.equal(new Set(ids(rows)).size, rows.length, n + ": row ids are unique")
+    }
+  }
+})
+
+test("the other pages' rows do not change with a watchdog", () => {
+  assert.deepEqual(ids(Model.focusRows(view("watchdog-rest"), { view: "dns" })).slice(0, 2), ["choice:pihole", "choice:auto"])
+  assert.deepEqual(ids(Model.focusRows(view("watchdog-rest"), { view: "route" }))[0], "route")
 })

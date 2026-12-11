@@ -164,6 +164,7 @@ test("install.sh deploys only the validated thin bundle into a normal directory"
     "components",
     "i18n",
     "lib",
+    "pages",
   ]) {
     assert.equal(fs.existsSync(path.join(fx.pluginDir, rel)), true, `expected ${rel}`)
   }

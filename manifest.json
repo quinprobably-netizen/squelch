@@ -17,6 +17,15 @@
     "description": "Wi-Fi, connection state and DNS (Pi-hole)",
     "category": "Network",
     "allowMultiple": false,
-    "defaultSection": "right"
+    "defaultSection": "right",
+    "aliases": [
+      "squelch",
+      "wifi",
+      "network",
+      "dns",
+      "pihole",
+      "pi-hole",
+      "watchdog"
+    ]
   }
 }

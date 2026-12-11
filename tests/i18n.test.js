@@ -15,6 +15,7 @@ const catalog = JSON.parse(fs.readFileSync(path.join(ROOT, "i18n", "en.json"), "
 function sources() {
   const out = ["Panel.qml", "SquelchService.qml", "Model.js"]
   for (const f of fs.readdirSync(path.join(ROOT, "components"))) if (f.endsWith(".qml")) out.push("components/" + f)
+  for (const f of fs.readdirSync(path.join(ROOT, "pages"))) if (f.endsWith(".qml")) out.push("pages/" + f)
   const lib = path.join(ROOT, "lib")
   if (fs.existsSync(lib)) for (const f of fs.readdirSync(lib)) if (f.endsWith(".js")) out.push("lib/" + f)
   return out
@@ -150,10 +151,14 @@ test("every key the code asks for is in en.json", () => {
   }
 })
 
+// Strings the kit fills itself: the Glance's "+%1 more" gets its count there.
+const KIT_FILLS = { "glance.more": 1 }
+
 test("every .arg() count matches the placeholders of the string it fills", () => {
   let checked = 0
   for (const u of uses()) {
     if (!u.key || u.args === null) continue
+    if (u.args === 0 && KIT_FILLS[u.key] !== undefined) { assert.equal(placeholders(forms(u.key)[0]), KIT_FILLS[u.key], u.key); continue }
     const want = placeholders(forms(u.key)[0])
     assert.equal(u.args, want, u.file + ":" + u.line + " " + u.key + " is filled with " + u.args + " argument(s), the string has " + want + " placeholder(s)")
     checked++
@@ -171,7 +176,8 @@ test("the keys the live panel logged as missing are here, with their placeholder
 test("a string that takes arguments is never shown raw: no key is used with fewer args than it has %N", () => {
   for (const u of uses()) {
     if (!u.key || u.args === null) continue
-    for (const f of forms(u.key)) assert.ok(u.args >= placeholders(f), u.file + ":" + u.line + " " + u.key)
+    const args = u.args === 0 && KIT_FILLS[u.key] !== undefined ? KIT_FILLS[u.key] : u.args
+    for (const f of forms(u.key)) assert.ok(args >= placeholders(f), u.file + ":" + u.line + " " + u.key)
   }
 })
 

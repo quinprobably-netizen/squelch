@@ -1,8 +1,8 @@
-// Instantiates the real Panel.qml on the Watchdog view against stubbed shell
-// imports: verifies card width (520 vs 488), PatchBay 488 width, WatchdogView
-// visual order, single active ticket, held jack order, action queueing & busy
-// disabling, label field focus/Esc/commit/failure/say() escaping, PinFooter
-// masking & stdin-only delivery, and Esc step order.
+// Instantiates the real Panel.qml on the Watchdog page against stubbed shell
+// imports: the 380 px card on every page, the list (alerts, every device in
+// the held order), one detail at a time, action queueing and busy disabling,
+// label field focus/Esc/commit/failure/say() escaping, the PIN field's
+// masking and stdin-only delivery, and the Esc step order.
 import QtQuick
 import QtTest
 import Harness
@@ -43,9 +43,10 @@ Item {
       return list.length > 0 ? list[0] : null
     }
 
-    function findPatchBay() {
-      var list = walk(hub, function(n) { return n.railW !== undefined && n.bayW !== undefined })
-      return list.length > 0 ? list[0] : null
+    // The device rows of the list, in the order they are drawn.
+    function deviceRows() {
+      return walk(hub, function(n) { return n.visible && typeof n.row === "string" && n.row.indexOf("dev:") === 0 && typeof n.gutter === "number" })
+        .sort(function(a, b) { return a.mapToItem(null, 0, 0).y - b.mapToItem(null, 0, 0).y })
     }
 
     function findLabelInput() {
@@ -62,9 +63,10 @@ Item {
       return list.length > 0 ? list[0] : null
     }
 
+    // The buttons of the open detail (StopButtons).
     function findTicketButtons() {
       return walk(hub, function(n) {
-        return n.visible && typeof n.kind === "string" && typeof n.padX === "number" && n.hub === hub && n.height === Style.space(27)
+        return n.visible && typeof n.letter === "string" && typeof n.row === "string" && typeof n.actionEnabled === "boolean"
       })
     }
 
@@ -103,43 +105,31 @@ Item {
       hub.close()
     }
 
-    function test_card_width_board_size_and_held_order() {
+    function test_card_width_list_and_held_order() {
       var kp = findKeyboardPanel()
       verify(kp !== null, "KeyboardPanel instantiated")
-      compare(kp.contentWidth, 520, "watchdog card is 520 wide")
+      compare(kp.contentWidth, 380, "the watchdog page is on the same 380 px card")
 
-      var bay = findPatchBay()
-      verify(bay !== null, "PatchBay instantiated")
-      compare(bay.railW, 70)
-      compare(bay.bayW, 418)
-      compare(bay.implicitWidth, 488, "PatchBay is 70 + 418 = 488")
+      // Every device is a row of the list, in the held order.
+      tryVerify(function() { return deviceRows().length === 8 })
+      var drawn = deviceRows().map(function(r) { return r.row.substring(4) })
+      compare(drawn, hub.wdOrder, "the rows are drawn in the held order")
 
-      // WatchdogView children sit in strict top-to-bottom order once laid out.
-      var wdCol = bay.parent
-      verify(wdCol !== null && wdCol.children.length >= 9, "WatchdogView column exists")
-      tryVerify(function() { return bay.y > 0 })
-      var prevY = -1
-      for (var ci = 0; ci < wdCol.children.length; ci++) {
-        var ch = wdCol.children[ci]
-        if (!ch.visible || ch.height <= 0) continue
-        verify(ch.y >= prevY, "WatchdogView child " + ci + " sits at or below previous visible child")
-        prevY = ch.y
-      }
-
-      // Leaving watchdog restores 488 card width while keeping wdOrder across views.
+      // Leaving the page keeps the card and the held order.
       var initialOrder = hub.wdOrder.slice()
       verify(initialOrder.length === 8)
       hub.goBack(false)
-      compare(kp.contentWidth, 488, "main card is 488 wide")
-      compare(hub.wdOrder, initialOrder, "wdOrder stays held across views")
+      compare(hub.page, "route")
+      compare(kp.contentWidth, 380)
+      compare(hub.wdOrder, initialOrder, "wdOrder stays held across pages")
 
       // Closing the panel clears wdOrder.
       hub.close()
       compare(hub.wdOrder.length, 0, "wdOrder cleared on panel close")
     }
 
-    function test_tickets_paging_flip_and_escape_order() {
-      // Opening device ticket activates only DeviceTicket; opening alert switches to AlertTicket.
+    function test_details_flip_and_escape_order() {
+      // Opening a device opens its page alone; an alert switches to the alert's.
       hub.wdToggleDevice("02:00:00:00:00:28")
       compare(hub.wdTicket.kind, "device")
       compare(hub.wdTicketMac, "02:00:00:00:00:28")
@@ -167,21 +157,13 @@ Item {
       compare(hub.page, "watchdog")
 
       hub.handleEscape()
-      compare(hub.page, "main", "Esc 4 leaves watchdog to main")
-      compare(hub.opened, true)
+      compare(hub.opened, false, "Esc 4 closes the panel")
 
-      hub.handleEscape()
-      compare(hub.opened, false, "Esc 5 closes panel")
-
-      // Paging with 30 devices (watchdog-n30).
+      // 30 devices: one list that scrolls (no pager).
       Harness.pushFixture(fixtureUrl("watchdog-n30"))
       hub.open()
       hub.openView("watchdog", false)
-      compare(hub.wdScroll, 0)
-      hub.wdPage(1)
-      compare(hub.wdScroll, 1)
-      hub.wdPage(-1)
-      compare(hub.wdScroll, 0)
+      tryVerify(function() { return deviceRows().length === 30 })
 
       // Flipping NORMAL: BLOCKED -> ADS PASS asks first; ADS PASS -> BLOCKED runs at once.
       hub.wdPressKey()
@@ -208,20 +190,10 @@ Item {
       hub.wdGate("02:00:00:00:00:28", 300)
       compare(hub.wdBusy, true)
       var btns = findTicketButtons()
-      verify(btns.length > 1, "TicketButtons found")
-      var disabledCount = 0
-      var closeEnabled = false
+      verify(btns.length > 1, "the detail's buttons found")
       for (var i = 0; i < btns.length; i++) {
-        if (btns[i].text === hub.strings.t("wd.act.close")) {
-          compare(btns[i].enabled, true, "Close stays enabled while wdBusy")
-          closeEnabled = true
-        } else {
-          compare(btns[i].enabled, false, "Action TicketButton '" + btns[i].text + "' disabled while wdBusy")
-          disabledCount++
-        }
+        compare(btns[i].actionEnabled, false, "'" + btns[i].text + "' is dead while wdBusy (‹ and Esc still go back)")
       }
-      verify(disabledCount > 0, "at least one action TicketButton disabled")
-      verify(closeEnabled, "Close button found and enabled")
 
       // Living room TV already has a cord to ADS PASS; patching to blocked queues behind gate.
       hub.wdPatch("02:00:00:00:00:28", "blocked")
@@ -239,7 +211,7 @@ Item {
 
     function test_label_field_focus_escape_commit_failure_and_say_escaping() {
       // say() preserves replacement metacharacters literally.
-      compare(hub.say({ key: "wd.ticket.line", args: ["$& $1 %2"] }), "LINE $& $1 %2")
+      compare(hub.say({ key: "wd.how.gate", args: ["$& $1 %2"] }), "ads allowed · $& $1 %2")
 
       var kc = findKeyCatcher()
       hub.wdToggleDevice("02:00:00:00:00:28")
@@ -292,7 +264,7 @@ Item {
       compare(hub.wdPinOpen, true)
 
       var pinField = findPinInput()
-      verify(pinField !== null, "PinFooter TextInput instantiated")
+      verify(pinField !== null, "the PIN field")
       compare(pinField.echoMode, TextInput.Password)
       compare(pinField.maximumLength, 4)
       verify((pinField.inputMethodHints & Qt.ImhDigitsOnly) !== 0, "digits only hint set")
