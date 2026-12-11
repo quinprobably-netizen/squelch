@@ -94,3 +94,18 @@ test("the panel is the family's 380 px card, built on first open, with the kit's
   // only the page that is up exists
   assert.match(panel, /Loader \{\s*\n\s*id: pageLoader/)
 })
+
+// The shell's KeyboardPanel fades its card with its own `shown`; the harness
+// stubs don't model it, so content gated on it (or on any of the card's
+// internals) passes every stub test and can open empty in the real shell.
+// tools/realshell-check loads the panel in the shell's real KeyboardPanel.
+test("the content keys off the panel's own state, never the card's internals", () => {
+  for (const [f, s] of sources) {
+    assert.doesNotMatch(s, /\.shown\b|typeof \w+\.shown|findPanelCard|panelCard|cardOpaque/, f)
+    assert.doesNotMatch(s, /\bpopup\.(?!loadedContent\b|fittedContent(Width|Height)\b|availableCardHeight\b)\w+/, f + " reads only the KeyboardPanel's public API")
+  }
+  assert.match(read("Panel.qml"), /PowerOn \{[^}]*?active: root\.opened\b/s)
+  const qmltest = read("tools/qmltest")
+  assert.match(qmltest, /tools\/realshell-check/, "tools/qmltest runs the real-shell check")
+  assert.ok(fs.statSync(path.join(pluginDir, "tools/realshell-check")).mode & 0o100, "tools/realshell-check is executable")
+})

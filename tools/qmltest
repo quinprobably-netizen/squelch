@@ -4,7 +4,9 @@
 #   tools/qmltest tests/qml/tst_x.qml      one file
 # Fails when a test fails and also when anything logged a warning or an
 # error (a QML binding error, a console.warn or console.error, a type that
-# did not load), passing or not.
+# did not load), passing or not. With no argument it then runs
+# tools/realshell-check: the panel inside the shell's real KeyboardPanel,
+# which the stubs here cannot stand in for.
 set -u
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,4 +22,5 @@ if grep -qE '^(QWARN|QCRITICAL)' <<<"$out"; then
   echo "qmltest: FAILED, warnings or errors were logged (the QWARN and QCRITICAL lines above)" >&2
   exit 1
 fi
-exit "$code"
+[ "$code" -eq 0 ] || exit "$code"
+[ $# -gt 0 ] || "$root/tools/realshell-check"

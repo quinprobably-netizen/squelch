@@ -91,7 +91,7 @@ Item {
       hub.close()
       Harness.pushFixture(fixtureUrl("watchdog-rest"))
       hub.open()
-      tryVerify(function() { return hub.cardOpaque })
+      tryVerify(function() { return hub.loadedContent !== null })
       hub.openView("watchdog", false)
       compare(hub.page, "watchdog")
     }

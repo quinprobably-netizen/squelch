@@ -76,7 +76,7 @@ Item {
       hub.close()
       Harness.pushFixture(fixtureUrl("healthy"))
       hub.open()
-      tryVerify(function() { return hub.cardOpaque })
+      tryVerify(function() { return hub.loadedContent !== null })
     }
 
     function test_glance_first_on_a_380_card_built_on_first_open() {

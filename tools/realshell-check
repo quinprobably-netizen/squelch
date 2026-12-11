@@ -1,0 +1,223 @@
+#!/usr/bin/env bash
+# Loads Panel.qml inside the shell's REAL KeyboardPanel, Panel, PanelKeyCatcher
+# and WidgetButton (the installed qs.Commons and qs.Ui, not the stubs in
+# tools/harness/imports), in a throwaway offscreen Quickshell, opens the panel
+# and checks that its content is built and drawn: visible, opacity 1 all the
+# way up to the window, the CRT power-on finished, the glance, the page and the
+# key line showing. Then closes it, opens it again and checks the same. A
+# second run starts with no backend and checks that NO CARRIER shows the same
+# way. The stubs cannot catch content that waits on the real card's internals
+# (its fade, its `shown`); this can.
+#
+# It touches nothing real. No Wayland display and no Hyprland signature, its
+# own runtime directory, no session or system D-Bus, a throwaway HOME whose
+# ~/.local/bin/squelch is a fake that prints one fixture snapshot and reads
+# stdin (in the second run it is missing), and a PATH holding only silent
+# stubs for the other commands the plugin can start. Only the active theme is
+# read, through a symlink. Exits 0 and prints SKIP when quickshell or the
+# Omarchy shell is missing.
+#   tools/realshell-check            both runs
+#   REALSHELL_LOG=FILE tools/...     also keep Quickshell's full log
+set -u
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+shell_dir=/usr/share/omarchy/shell
+theme_dir="$HOME/.local/state/omarchy/current"
+qs="$(command -v quickshell)"
+[ -n "$qs" ] && [ -d "$shell_dir/Ui" ] && [ -f "$theme_dir/theme/colors.toml" ] \
+  || { echo "realshell-check: SKIP (no quickshell, Omarchy shell or theme)"; exit 0; }
+
+s="$(mktemp -d "${TMPDIR:-/tmp}/squelch-realshell.XXXXXX")"
+trap 'rm -rf "$s"' EXIT
+mkdir -p "$s/cfg" "$s/run" "$s/home/.local/state/omarchy" "$s/home/.local/bin" "$s/bin" && chmod 700 "$s/run"
+ln -s "$shell_dir/Commons" "$s/cfg/Commons"
+# qs.Ui as installed, file by file, except KeyboardPanel: Quickshell has no
+# PanelWindow backend offscreen (no Wayland layer shell, no X11), so its copy
+# is the real file with the window type swapped for FloatingWindow and the
+# layer-shell-only lines dropped. The card, its `shown` fade, the content
+# Loader and every binding the content sees stay the shell's own lines; the
+# swap is checked and fails loudly if the shell's file changes shape.
+mkdir "$s/cfg/Ui"
+for f in "$shell_dir/Ui"/*; do ln -s "$f" "$s/cfg/Ui/$(basename "$f")"; done
+rm "$s/cfg/Ui/KeyboardPanel.qml"
+python3 -I - "$shell_dir/Ui/KeyboardPanel.qml" "$s/cfg/Ui/KeyboardPanel.qml" <<'PY' || exit 1
+import re, sys
+src = open(sys.argv[1]).read()
+def sub(pattern, repl, want, flags=re.M):
+    global src
+    src, n = re.subn(pattern, repl, src, flags=flags)
+    if n != want:
+        sys.exit(f"realshell-check: FAILED, KeyboardPanel.qml changed shape ({pattern!r}: {n} matches, wanted {want})")
+sub(r"^(\s*)PanelWindow \{", r"\1FloatingWindow {", 2)
+sub(r"^\s*exclusionMode: ExclusionMode\.Ignore\n", "", 2)
+sub(r"^\s*WlrLayershell\.keyboardFocus:[^\n]*\n(\s*[?:][^\n]*\n)*", "", 2)
+sub(r"^\s*WlrLayershell\.(namespace|layer):[^\n]*\n", "", 4)
+sub(r"^\s*anchors \{\s*top: true\s*bottom: true\s*left: true\s*right: true\s*\}\n", "", 2)
+for needle in ("property real shown: root.open || root.popoutSwitching ? 1 : 0", "opacity: shown",
+               "active: !!root.content && (root.open || root.contentRequested)"):
+    if needle not in src:
+        sys.exit(f"realshell-check: FAILED, KeyboardPanel.qml no longer has {needle!r}")
+open(sys.argv[2], "w").write(src)
+PY
+ln -s "$theme_dir" "$s/home/.local/state/omarchy/current"
+
+# The fake backend: one snapshot from the healthy fixture on one line, then it
+# reads the panel's open/closed/refresh commands until its stdin closes.
+python3 -I -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))))' \
+  "$root/tests/fixtures/healthy.json" > "$s/state.json" || exit 1
+cat > "$s/fake-squelch" <<SH
+#!/bin/sh
+[ "\$1" = watch ] || exit 0
+/usr/bin/cat "$s/state.json"
+exec /usr/bin/cat > /dev/null
+SH
+chmod +x "$s/fake-squelch"
+
+# Every other command the plugin can start, as a stub that prints nothing.
+printf '#!/bin/sh\nexit 0\n' > "$s/bin/stub" && chmod +x "$s/bin/stub"
+for c in nmcli nmtui wl-copy xdg-open hyprctl notify-send omarchy-launch-browser \
+         omarchy-launch-floating-terminal-with-presentation omarchy-plugin; do
+  ln -s stub "$s/bin/$c"
+done
+for c in fc-match; do f="$(command -v "$c")" && ln -s "$f" "$s/bin/$c"; done
+
+cat > "$s/cfg/shell.qml" <<QML
+import QtQuick
+import Quickshell
+import qs.Commons as Commons
+ShellRoot {
+  id: shell
+  property var panel: null
+  property int round: 0
+  function say(k, v) { console.log("CHECK " + k + " " + v) }
+  function find(item, name) {
+    if (!item) return null
+    if (item.objectName === name) return item
+    var kids = item.children || []
+    for (var i = 0; i < kids.length; ++i) {
+      var hit = find(kids[i], name)
+      if (hit) return hit
+    }
+    return null
+  }
+  // Opacity as drawn: the item's own times every ancestor's, and zero when
+  // any of them is hidden.
+  function drawn(item) {
+    var o = 1
+    for (var p = item; p; p = p.parent) {
+      if (!p.visible) return 0
+      o *= p.opacity
+    }
+    return o
+  }
+  function shows(item) {
+    return !!item && item.width > 0 && item.height > 0 && drawn(item).toFixed(3) === "1.000"
+  }
+  function look(tag) {
+    var p = shell.panel
+    var k = p.loadedContent
+    shell.say(tag + " opened", p.opened)
+    shell.say(tag + " built", !!k)
+    if (!k) return
+    shell.say(tag + " content", shell.shows(k))
+    shell.say(tag + " opacity", shell.drawn(k).toFixed(3))
+    var on = shell.find(k, "squelchPowerOn")
+    shell.say(tag + " poweron", shell.shows(on) && on.progress === 1 && !on.running)
+    shell.say(tag + " keyline", shell.shows(shell.find(k, "squelchKeyLine")))
+    if (p.carrier) {
+      shell.say(tag + " glance", shell.shows(shell.find(k, "squelchGlance")))
+      var page = shell.find(k, "squelchPage")
+      shell.say(tag + " page", !!page && !!page.item && shell.shows(page.item))
+    } else {
+      shell.say(tag + " nocarrier", shell.shows(shell.find(k, "squelchNoCarrier")))
+    }
+    shell.say(tag + " width", Math.round(k.width))
+  }
+  Component.onCompleted: Commons.Color.accent   // start the theme load
+  Timer {
+    interval: 800
+    running: true
+    onTriggered: {
+      var c = Qt.createComponent("file://$root/Panel.qml", Component.PreferSynchronous)
+      if (c.status !== Component.Ready) { shell.say("load", "fail " + c.errorString()); Qt.quit(); return }
+      shell.panel = c.createObject(null)
+      shell.say("load", shell.panel ? "ok" : "fail createObject")
+      if (!shell.panel) { Qt.quit(); return }
+      shell.say("closed-content", shell.panel.loadedContent === null)
+      step.start()
+    }
+  }
+  // Wait for the first snapshot (or, with no backend, for the down flag
+  // after the 4 s grace), then open, look, close, reopen, look.
+  Timer {
+    id: step
+    interval: 100
+    repeat: true
+    property int ticks: 0
+    onTriggered: {
+      ticks += 1
+      var p = shell.panel
+      if (shell.round === 0) {
+        // The healthy fixture's seq is 42; the empty state has none.
+        if (!(p.rawState && p.rawState.seq === 42) && p.carrier && ticks < 80) return
+        shell.say("carrier", p.carrier)
+        shell.say("waited", ticks < 80)
+        shell.round = 1; ticks = 0
+        p.open()
+      } else if (shell.round === 1 && ticks === 12) {
+        // Past the card's fade (180 ms) and the CRT power-on (180 ms).
+        shell.look("first")
+        p.close()
+        shell.round = 2; ticks = 0
+      } else if (shell.round === 2 && ticks === 5) {
+        p.open()
+        shell.round = 3; ticks = 0
+      } else if (shell.round === 3 && ticks === 12) {
+        shell.look("again")
+        p.close()
+        Qt.quit()
+      }
+    }
+  }
+}
+QML
+
+# run CASE: CASE "live" has the fake backend, "down" has none.
+run() {
+  rm -f "$s/home/.local/bin/squelch"
+  [ "$1" = live ] && ln -s "$s/fake-squelch" "$s/home/.local/bin/squelch"
+  log="$(cd "$s" && env -i HOME="$s/home" PATH="$s/bin" XDG_RUNTIME_DIR="$s/run" \
+         QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software LANG=C.UTF-8 \
+         DBUS_SESSION_BUS_ADDRESS="unix:path=$s/run/no-session-bus" \
+         DBUS_SYSTEM_BUS_ADDRESS="unix:path=$s/run/no-system-bus" \
+         "$(command -v timeout)" 40 "$qs" -p "$s/cfg" 2>&1)"
+  out="$(sed -n 's/.*CHECK //p' <<<"$log")"
+  echo "  $1:"
+  printf '%s\n' "$out" | sed 's/^/    /'
+  [ -z "${REALSHELL_LOG:-}" ] || printf '%s\n' "$log" > "$REALSHELL_LOG.$1"
+  # Any QML warning or error fails the check. Allowed: the warnings about the
+  # things this sandbox withholds on purpose (Hyprland, D-Bus), the offscreen
+  # platform's lack of window masks (KeyboardPanel's mask, on the swapped-in
+  # FloatingWindow), and in the down run the missing backend binary.
+  warns="$(sed 's/\x1b\[[0-9;]*m//g' <<<"$log" | grep -E 'WARN|ERROR|CRIT|FATAL' \
+    | grep -vE 'HYPRLAND_INSTANCE_SIGNATURE is unset|[Dd][Bb]us|D-Bus|does not support setting window masks' \
+    | { if [ "$1" = down ]; then grep -vF "$s/home/.local/bin/squelch"; else cat; fi; })"
+  [ -z "$warns" ] || { printf '%s\n' "$warns" >&2; echo "realshell-check: FAILED ($1), Quickshell logged warnings" >&2; exit 1; }
+  want() { grep -qxF -- "$1" <<<"$out" || { printf '%s\n' "$log" | tail -40 >&2; echo "realshell-check: FAILED ($run_case), expected '$1'" >&2; exit 1; }; }
+  run_case="$1"
+  want "load ok"
+  want "closed-content true"
+  want "waited true"
+  if [ "$1" = live ]; then want "carrier true"; else want "carrier false"; fi
+  for tag in first again; do
+    want "$tag opened true"
+    want "$tag built true"
+    want "$tag content true"
+    want "$tag opacity 1.000"
+    want "$tag poweron true"
+    want "$tag keyline true"
+    if [ "$1" = live ]; then want "$tag glance true"; want "$tag page true"; else want "$tag nocarrier true"; fi
+  done
+}
+run live
+run down
+echo "realshell-check: passed (real Quickshell, qs.Ui KeyboardPanel and Panel, theme $(cat "$HOME/.local/state/omarchy/current/theme.name" 2>/dev/null))"

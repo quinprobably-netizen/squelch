@@ -67,7 +67,7 @@ Item {
       hub.close()
       Harness.pushFixture(fixtureUrl("healthy"))
       hub.open()
-      tryVerify(function() { return hub.cardOpaque })
+      tryVerify(function() { return hub.loadedContent !== null })
     }
 
     // No test leaves a running action or a pending "Forgetting" to the next.

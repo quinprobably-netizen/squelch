@@ -145,6 +145,26 @@ that mode the block list decides, so use `block` and `unblock` there.
 - Run cargo from inside `backend/`, or `.cargo/config.toml` is skipped and
   `backend/target` lands in the watched plugin tree.
 
+## Tests
+
+```
+node --test tests/     # Model.js, i18n, lint, install
+tools/qmltest          # Qt Quick tests offscreen, then tools/realshell-check
+```
+
+`tools/qmltest` runs `tests/qml/` against the stubs in `tools/harness/imports/`
+and fails on any QWARN. Run with no argument, it then runs
+`tools/realshell-check`. That check loads `Panel.qml` in a throwaway offscreen
+Quickshell, inside the shell's real `qs.Commons`, `qs.Ui` and `KeyboardPanel`
+(swapped onto a FloatingWindow, since offscreen has no layer shell). It opens
+the panel, closes it and opens it again. Each time it checks that the content
+is built and drawn at opacity 1 up to the window, with the power-on finished
+and the glance, page and key line showing. It does this once with a fake
+backend and once with none, which gives NO CARRIER. The stubs can't catch
+content that waits on the real card's internals; this check can. It uses its
+own HOME, runtime directory and stubbed PATH, with no Wayland, Hyprland or
+D-Bus, and it skips when quickshell or the Omarchy shell is missing.
+
 ## Offscreen shots
 
 ```

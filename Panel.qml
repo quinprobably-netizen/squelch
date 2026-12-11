@@ -1334,17 +1334,10 @@ Panel {
   }
 
   // ============================================================== PANEL
-  // First frame: no text over a translucent background. KeyboardPanel fades
-  // its card in with the card's `shown` (0..1); the content waits, hidden,
-  // until the card is opaque, then the CRT power-on opens it.
-  property Item panelCard: null
-  readonly property bool cardOpaque: panelCard ? panelCard.shown >= 0.999 && opened : opened
-
-  function findPanelCard(item) {
-    for (var p = item ? item.parent : null; p; p = p.parent)
-      if (typeof p.shown === "number") return p
-    return null
-  }
+  // The content keys off `opened` alone, never the card's internals (its
+  // `shown` fade): the harness stubs don't model them, and content gated on
+  // them can open empty in the real shell. tools/realshell-check proves it
+  // shows inside the shell's own KeyboardPanel.
 
   // The words of the key line, by what the keys do here.
   readonly property var keyLineKeys: {
@@ -1366,6 +1359,10 @@ Panel {
     if (chip.mode === "resume") return [tab, pages, ["⏎", t("keys.open")], ["p", t("keys.resume")], close]
     return [tab, pages, ["↑↓⏎", t("keys.open")], ["p", t("keys.pause")], close]
   }
+
+  // The panel's content once it is built (null until the first open), for
+  // tests and tools/realshell-check.
+  readonly property Item loadedContent: popup.loadedContent
 
   KeyboardPanel {
     id: popup
@@ -1397,7 +1394,6 @@ Panel {
       function scrollTop() { pageView.contentY = 0 }
 
       Component.onCompleted: {
-        root.panelCard = root.findPanelCard(keyCatcher)
         Qt.callLater(function() { if (root.opened) keyGate.forceActiveFocus() })
       }
 
@@ -1456,8 +1452,9 @@ Panel {
       }
 
       PowerOn {
+        objectName: "squelchPowerOn"
         anchors.fill: parent
-        active: root.cardOpaque
+        active: root.opened
 
         Frame {
           id: frame
@@ -1531,6 +1528,7 @@ Panel {
 
               Loader {
                 id: pageLoader
+                objectName: "squelchPage"
                 width: pageView.width
                 active: root.carrier
                 sourceComponent: {
@@ -1556,6 +1554,7 @@ Panel {
 
             KeyLine {
               id: keys
+              objectName: "squelchKeyLine"
               anchors.bottom: parent.bottom
               width: parent.width
               keys: root.keyLineKeys
