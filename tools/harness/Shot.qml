@@ -17,7 +17,9 @@
 //
 // ui.json, optional:
 //   { "view": "main|dns|wifi|watchdog",       openView(view, false) on the panel
-//     "call": [["functionName", arg, …], …] } root[functionName](...args), in order
+//     "call": [["functionName", arg, …], …],  root[functionName](...args), in order
+//     "down": true,                              the watcher stopped (NO CARRIER)
+//     "bar": true }                              grab the bar widget, not the card
 // A view that does not open, or a function the panel does not have, fails.
 import QtQuick
 import QtQuick.Window
@@ -50,6 +52,15 @@ Window {
   // one follows the platform window's resize a moment later, and a card that
   // grows after the first frames (a taller view) must not be grabbed at the
   // old height.
+  // The bar widget's own stage for "bar": true, at the window's corner.
+  Rectangle {
+    id: barFrame
+    z: 2
+    width: 0
+    height: 0
+    color: win.pageColor
+  }
+
   Rectangle {
     id: page
     width: win.width
@@ -75,6 +86,29 @@ Window {
     }
   }
 
+  // The bar widget (the kit's BarStrip): the panel's child with a strip.
+  function barItem() {
+    var kids = panel ? panel.children : []
+    for (var i = 0; i < kids.length; i++) if (kids[i] && kids[i].strip !== undefined && kids[i].segmentStrip !== undefined) return kids[i]
+    return null
+  }
+
+  // "bar": true: the widget as the bar shows it, on the page colour, the
+  // panel shut (its strip is what is being looked at).
+  function grabBar() {
+    var b = barItem()
+    if (!b) { fail("no bar widget"); return }
+    if (Harness.ui.down === true) Plugin.SquelchService.down = true
+    barFrame.width = Math.ceil(b.width) + 2 * 12
+    barFrame.height = Math.ceil(b.height) + 2 * 8
+    b.parent = barFrame
+    b.x = 12
+    b.y = 8
+    stage = "bargrab"
+    framesLeft = 3
+    update()
+  }
+
   function fail(message) {
     console.warn("shot: " + message)
     Qt.exit(1)
@@ -93,6 +127,8 @@ Window {
     // a still is of the list, so that wait is over (a call can start it again).
     if (panel.pending && panel.pending.scanUntilMs > 0 && typeof panel.setPending === "function")
       panel.setPending({ scanUntilMs: 0 })
+    // "down": true shows the panel as when `squelch watch` stops answering.
+    if (ui.down === true) Plugin.SquelchService.down = true
     var calls = Array.isArray(ui.call) ? ui.call : []
     for (var i = 0; i < calls.length; i++) {
       var name = Array.isArray(calls[i]) ? calls[i][0] : calls[i]
@@ -107,8 +143,23 @@ Window {
 
   onFrameSwapped: {
     if (!panel) { update(); return }
+    if (stage === "bargrab") {
+      if (framesLeft > 0) { framesLeft--; update(); return }
+      stage = "grab"
+      if (!barFrame.grabToImage(function(result) {
+        if (!result.saveToFile(Harness.outPath)) { win.fail("cannot write " + Harness.outPath); return }
+        console.log("shot: " + Harness.outPath + " (bar)")
+        Qt.exit(0)
+      })) fail("cannot grab the bar")
+      return
+    }
     if (stage === "load") {
       if (!card) { update(); return }
+      if (Harness.ui.bar === true) { grabBar(); return }
+      // The bar widget sits at the panel's origin, under the card: keep it
+      // out of a still of the card.
+      var bw = barItem()
+      if (bw) bw.visible = false
       panel.open()
       stage = "open"
     }

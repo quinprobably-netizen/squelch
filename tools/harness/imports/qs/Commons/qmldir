@@ -6,3 +6,4 @@ singleton I18n 1.0 I18n.qml
 singleton Border 1.0 Border.qml
 ShellIpc 1.0 ShellIpc.qml
 Translations 1.0 Translations.qml
+WatchedFile 1.0 WatchedFile.qml

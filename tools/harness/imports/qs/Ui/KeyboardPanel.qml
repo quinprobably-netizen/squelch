@@ -40,6 +40,17 @@ Item {
 
   default property alias contentItem: holder.children
 
+  // Lazy content, as the shell's: a Component built the first time the panel
+  // opens (or ensureContent() asks), kept after that.
+  property Component content: null
+  property bool contentRequested: false
+  readonly property Item loadedContent: contentLoader.item
+
+  function ensureContent() {
+    if (content) contentRequested = true
+    return contentLoader.item
+  }
+
   function fittedContentWidth(width, cap) {
     var w = Math.max(1, Number(width) || 1)
     var m = availableCardWidth
@@ -67,6 +78,14 @@ Item {
 
     Item {
       id: holder
+
+      Loader {
+        id: contentLoader
+        anchors.fill: parent
+        focus: true
+        active: !!root.content && (root.open || root.contentRequested)
+        sourceComponent: root.content
+      }
       x: root.inset
       y: root.inset
       width: root.contentWidth - 2 * root.inset
@@ -75,5 +94,5 @@ Item {
   }
 
   Component.onCompleted: Harness.card = card
-  onOpenChanged: if (open && focusTarget) focusTarget.forceActiveFocus()
+  onOpenChanged: if (open) Qt.callLater(function() { if (root.open && root.focusTarget) root.focusTarget.forceActiveFocus() })
 }

@@ -16,7 +16,10 @@ QtObject {
   }
   readonly property string fixturePath: args[0] || ""
   readonly property string outPath: args[1] || ""
-  readonly property string uiPath: args[2] || ""
+  readonly property string uiPath: args[2] && args[2] !== "-" ? args[2] : ""
+  // The theme the stub Color reads: the fourth argument, else the Grey Hour
+  // copy in tests/fixtures/themes.
+  readonly property string themePath: args[3] || String(Qt.resolvedUrl("../../../../tests/fixtures/themes/grey-hour")).replace(/^file:\/\//, "")
 
   // The card (the KeyboardPanel stub's surface), for Shot.qml to size the page.
   property Item card: null

@@ -6,7 +6,7 @@ import qs.Commons as Commons
 // (reduceMotion), so a shot never catches an animation half way and the
 // route's flow stands still, as the panel draws it with animations off.
 QtObject {
-  readonly property int cornerRadius: 6
+  readonly property int cornerRadius: 0
   property bool reduceMotion: true
   readonly property var easeOut: [0.23, 1.0, 0.32, 1.0, 1.0, 1.0]
 

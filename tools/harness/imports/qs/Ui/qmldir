@@ -9,3 +9,4 @@ PanelActionButton 1.0 PanelActionButton.qml
 PanelToolTip 1.0 PanelToolTip.qml
 BarIconButton 1.0 BarIconButton.qml
 TextField 1.0 TextField.qml
+WidgetButton 1.0 WidgetButton.qml

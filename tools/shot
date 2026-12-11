@@ -1,24 +1,27 @@
 #!/usr/bin/env bash
 # Renders the whole panel to a PNG, offscreen, from a state fixture:
-#   tools/shot [--scale N] <fixture.json> <out.png> [ui.json]
+#   tools/shot [--scale N] [--theme DIR] <fixture.json> <out.png> [ui.json]
 # <fixture.json> is a full state (tests/fixtures/healthy.json is one); the fake
 # `squelch watch` says it as its one state line, with its unix times moved so that
 # ages and countdowns read as when the fixture was made. ui.json, optional, says
 # what to do once the panel is up (see tools/harness/Shot.qml):
 #   {"view": "main|dns|wifi|watchdog", "call": [["functionName", arg, ...], ...]}
-# --scale 2 renders at 2x (the mockup stills are 2x). Messages are printed with
+# --scale 2 renders at 2x (the mockup stills are 2x). --theme takes an Omarchy
+# theme folder (its colors.toml); the default is tests/fixtures/themes/grey-hour. Messages are printed with
 # their type; the exit status is 1 when QML logged any warning or critical, or
 # the render failed. Nothing of the live shell is touched.
 set -u
 
-usage() { echo "usage: tools/shot [--scale N] <fixture.json> <out.png> [ui.json]" >&2; exit 2; }
+usage() { echo "usage: tools/shot [--scale N] [--theme DIR] <fixture.json> <out.png> [ui.json]" >&2; exit 2; }
 
 scale=1
+theme=""
 pos=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --scale) [ "$#" -ge 2 ] || usage; scale="$2"; shift 2 ;;
     --scale=*) scale="${1#--scale=}"; shift ;;
+    --theme) [ "$#" -ge 2 ] || usage; theme="$(realpath -m -- "$2")"; shift 2 ;;
     -h|--help) usage ;;
     -*) echo "shot: unknown option $1" >&2; usage ;;
     *) pos+=("$1"); shift ;;
@@ -46,7 +49,7 @@ log="$(QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_SCALE_FACTOR="$sca
        QT_QUICK_CONTROLS_STYLE=Basic QT_FORCE_STDERR_LOGGING=1 QML_XHR_ALLOW_FILE_READ=1 \
        QT_MESSAGE_PATTERN='[%{type}] %{message}' \
        /usr/bin/qml6 -I "$root/tools/harness/imports" "$root/tools/harness/Shot.qml" \
-       -- "$fixture" "$out" "$ui" 2>&1)"
+       -- "$fixture" "$out" "${ui:--}" ${theme:+"$theme"} 2>&1)"
 code=$?
 [ -n "$log" ] && printf '%s\n' "$log"
 
