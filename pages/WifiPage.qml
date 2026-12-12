@@ -68,10 +68,7 @@ Column {
         enabled: page.card.uuid !== ""
         acceptedButtons: Qt.RightButton
         hoverEnabled: true
-        onClicked: {
-          page.hub.setCursor("card", 0)
-          page.hub.armForgetUuid(page.card.uuid)
-        }
+        onClicked: page.hub.cardRightClick(page.card.uuid)
       }
     }
 

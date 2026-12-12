@@ -393,10 +393,14 @@ Panel {
   }
 
   // A click on a stop does what Enter does there: the cursor moves to it,
-  // an armed Forget on it is confirmed, any other is dropped.
+  // an armed Forget on it is confirmed, any other is dropped. The card is
+  // the exception: its buttons keep their words (Disconnect, Share QR,
+  // Speed test) while its Forget is up, so a click on one does what it
+  // says and drops the Forget. The card's Forget is confirmed where it was
+  // asked: Delete again, or a second right-click (cardRightClick).
   function clickStop(row, item) {
     setCursor(row, item)
-    if (cursorOnArmed()) {
+    if (row !== "card" && cursorOnArmed()) {
       if (Date.now() - armedAt > 400) confirmForget()
       return
     }
@@ -1193,6 +1197,17 @@ Panel {
     connectNet(net, pass)
     pass = ""
     Qt.callLater(function() { if (root.opened && root.passwordFor === "") root.focusKeys() })
+  }
+
+  // A right-click on the card asks to forget the line in use; a second one,
+  // past the 400 ms guard, confirms it.
+  function cardRightClick(uuid) {
+    setCursor("card", 0)
+    if (armedUuid !== "" && armedUuid === uuid) {
+      if (Date.now() - armedAt > 400) confirmForget()
+      return
+    }
+    armForgetUuid(uuid)
   }
 
   function armForget(i) {

@@ -171,6 +171,40 @@ Item {
       compare(finishAction().command, [hub.bin, "wifi", "forget", hub.view.link.uuid])
     }
 
+    // The card's buttons keep their words while a Forget is up, so a click
+    // on one does what it says and drops the Forget; it never forgets.
+    function test_card_button_click_while_armed_does_what_it_says() {
+      openWifi()
+      var row = hub.rows.filter(function(r) { return r.id === "card" })[0]
+      var d = row.items.indexOf("disconnect")
+      verify(d >= 0, "the card offers Disconnect")
+      hub.setCursor("card", d)
+      hub.deleteKey()
+      compare(hub.armedUuid, hub.view.link.uuid)
+      hub.armedAt = Date.now() - 500
+      hub.clickStop("card", d)
+      compare(hub.armedUuid, "", "the click drops the Forget")
+      compare(finishAction().command, [hub.bin, "wifi", "down"], "and disconnects, as the button says")
+    }
+
+    // With the mouse, the card's Forget is confirmed where it was asked:
+    // a second right-click on the card, past the 400 ms guard.
+    function test_card_second_right_click_confirms_forget() {
+      openWifi()
+      var areas = walk(hub, function(n) {
+        return n.visible && n.acceptedButtons === Qt.RightButton && n.hoverEnabled === true
+      })
+      compare(areas.length, 1, "the card's secondary-click area")
+      areas[0].clicked(null)
+      compare(hub.armedUuid, hub.view.link.uuid)
+      areas[0].clicked(null)
+      compare(Harness.activeAction(), null, "a second click within 400 ms does not forget")
+      compare(hub.armedUuid, hub.view.link.uuid, "and keeps it asked")
+      hub.armedAt = Date.now() - 500
+      areas[0].clicked(null)
+      compare(finishAction().command, [hub.bin, "wifi", "forget", hub.view.link.uuid])
+    }
+
     function test_dns_view_choices_confirm_pin_tls_and_admin() {
       hub.openView("dns", false)
       compare(hub.page, "dns")
